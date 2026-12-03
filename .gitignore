@@ -1,0 +1,12 @@
+# Build outputs, signing material, local SDK/JDK installs — never in git.
+*.apk
+*.idsig
+*.keystore
+keystore/
+keystore-pass.env
+output/
+tools/
+build-manual/
+build/
+*.iml
+local.properties
