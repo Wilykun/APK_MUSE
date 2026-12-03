@@ -6,21 +6,21 @@
 > **Bukan aplikasi resmi Meta/Muse.**
 
 
-[![Download APK v1.8](https://img.shields.io/badge/Download-APK_v1.8-4ADE80?style=for-the-badge&logo=android)](https://github.com/Wilykun/APK_MUSE/releases/download/v1.8/Muse-Multi-v1.8-release.apk)
+[![Download APK v1.9](https://img.shields.io/badge/Download-APK_v1.9-4ADE80?style=for-the-badge&logo=android)](https://github.com/Wilykun/APK_MUSE/releases/download/v1.9/Muse-Multi-v1.9-release.apk)
 [![Releases](https://img.shields.io/badge/Releases-Lihat-2563EB?style=for-the-badge)](https://github.com/Wilykun/APK_MUSE/releases)
 [![Build](https://github.com/Wilykun/APK_MUSE/actions/workflows/build-apk.yml/badge.svg)](https://github.com/Wilykun/APK_MUSE/actions)
 
 
-**Versi terbaru: v1.8** • Paket `com.wily.musemulti` • minSdk 21 • targetSdk 28 • ±298 KB
+**Versi terbaru: v1.9** • Paket `com.wily.musemulti` • minSdk 21 • targetSdk 28 • ±306 KB
 
 
 ## Download
 
 
-[![Download APK v1.8](https://img.shields.io/badge/Download-APK_v1.8-4ADE80?style=for-the-badge&logo=android)](https://github.com/Wilykun/APK_MUSE/releases/download/v1.8/Muse-Multi-v1.8-release.apk)
+[![Download APK v1.9](https://img.shields.io/badge/Download-APK_v1.9-4ADE80?style=for-the-badge&logo=android)](https://github.com/Wilykun/APK_MUSE/releases/download/v1.9/Muse-Multi-v1.9-release.apk)
 
 
-SHA-256: `01d008cd482edea105f4983a0276e0b88eee64528b055aa93bbff6db99dfa8a7`
+SHA-256: `6e0fccff9d5f8607d2d11b489f3db6aece23b9be5b8f51786b727a8cb787cf65`
 
 
 ## Fitur
@@ -66,4 +66,5 @@ Ketuk tombol **⇄ AKUN** di kanan atas WebView → pilih profil 1–5. Aplikasi
 - Bukan aplikasi resmi Meta/Muse
 - Tanpa password tersimpan — login selalu manual
 - Cookie hanya lokal di HP, jangan bagikan APK + data aplikasi ke orang lain
+
 
