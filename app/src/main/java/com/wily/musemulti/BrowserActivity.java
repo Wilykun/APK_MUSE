@@ -8,6 +8,8 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.MotionEvent;
@@ -16,6 +18,8 @@ import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebStorage;
 import android.webkit.WebView;
@@ -60,6 +64,27 @@ import java.util.Map;
  * penanda login bernilai token. Transisi false->true mencatat waktu login +
  * riwayat (MainActivity.recordLoginEvent); true->false menghapus timestamp.
  * Pemilih profil menampilkan SEMUA profil (jumlah dinamis, tanpa batas).
+ * v1.7: TAMPILAN ERROR KONEKSI (bug dilaporkan Wily dari screenshot HP,
+ * 3 Des 2026 20:47 WIB): WebView menampilkan halaman error mentah Android
+ * ("net::ERR_NAME_NOT_RESOLVED", teks gelap di latar gelap, hampir tidak
+ * terbaca) DAN bar bawah tetap menampilkan avatar + "SESI TERSIMPAN (2)"
+ * + "LOGIN 00:00:44" yang berdetik — padahal halaman tidak termuat sama
+ * sekali. KOREKSI Wily 20:49 WIB: koneksi HP-nya NORMAL (YouTube dibuka
+ * lancar) — jadi tebakan mode pesawat SALAH dan jangan dijadikan penyebab.
+ * Pengecekan kode: BrowserActivity TIDAK memakai proxy, DNS custom, atau
+ * pemblokiran domain apa pun (hanya WebSettings standar + User-Agent
+ * bawaan + shouldOverrideUrlLoading=false) — jadi kegagalan DNS ini
+ * diperlakukan sebagai kegagalan sesaat: RETRY OTOMATIS sampai 3x dengan
+ * jeda 1,5 detik saat ERR_NAME_NOT_RESOLVED / koneksi putus, baru tampilkan
+ * tampilan error. Sekarang: onReceivedError/onReceivedHttpError menampilkan
+ * tampilan error DALAM APLIKASI (pixel, terbaca di kedua tema, tombol MUAT
+ * ULANG + KEMBALI KE DAFTAR) dengan pesan "muse.ai tidak dapat dimuat,
+ * coba lagi" — TANPA menyalahkan mode pesawat/WiFi pengguna; saat gagal
+ * muat, status jadi "TIDAK ADA KONEKSI" dan uptime TIDAK berjalan (avatar
+ * + timer disembunyikan, flag login sesi lama tidak membuat aplikasi
+ * mengklaim sedang login); sebelum load, koneksi diperiksa dulu (isOnline)
+ * — kalau offline, langsung tampilkan error rapi tanpa membiarkan WebView
+ * menampilkan error mentah.
  */
 public class BrowserActivity extends Activity {
 
@@ -110,6 +135,26 @@ public class BrowserActivity extends Activity {
         @Override public void run() {
             updateBottomUptime();
             uptimeHandler.postDelayed(this, 1000);
+        }
+    };
+    // v1.7: tampilan error koneksi di dalam WebView + flag gagal muat.
+    // pageLoadFailed=true berarti halaman terakhir GAGAL dimuat — status
+    // login dan timer uptime TIDAK BOLEH tampil selama flag ini true.
+    private LinearLayout errorView;
+    private TextView errorTitle;
+    private TextView errorReason;
+    private boolean pageLoadFailed = false;
+    // v1.7: retry otomatis saat DNS/koneksi gagal sesaat (bukan salah
+    // pengguna — koneksi Wily normal tapi muse.ai sempat tidak ter-resolve).
+    // Maksimal 3x percobaan ulang, jeda 1,5 detik; baru setelah itu tampil
+    // error. Direset tiap load baru yang berhasil / dimulai pengguna.
+    private android.os.Handler retryHandler = new android.os.Handler();
+    private int loadRetryCount = 0;
+    private static final int MAX_LOAD_RETRIES = 3;
+    private static final long RETRY_DELAY_MS = 1500;
+    private final Runnable retryRunnable = new Runnable() {
+        @Override public void run() {
+            loadCurrentProfileUrl();
         }
     };
     private boolean switching = false;
@@ -209,10 +254,22 @@ public class BrowserActivity extends Activity {
 
         webView = new WebView(this);
         webView.setBackgroundColor(BG);
-        LinearLayout.LayoutParams webLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        webView.setLayoutParams(webLp);
-        col.addView(webView);
+        webView.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // v1.7: frame pembungkus WebView + tampilan error koneksi. Error view
+        // menutupi area WebView SAJA (toolbar + bar bawah tetap terlihat),
+        // latarnya BG yang tidak transparan supaya halaman error mentah
+        // Android di baliknya tidak kelihatan sama sekali.
+        FrameLayout webFrame = new FrameLayout(this);
+        webFrame.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        webFrame.addView(webView);
+        errorView = buildErrorView();
+        errorView.setVisibility(View.GONE);
+        webFrame.addView(errorView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        col.addView(webFrame);
 
         // Bar status bawah v1.2 (bukan overlay): profil + mode + status sesi,
         // di bawah WebView supaya tidak menutupi konten apa pun.
@@ -307,12 +364,12 @@ public class BrowserActivity extends Activity {
         applyMode();
         updateToolbar();
         // Pulihkan cookie profil ini, lalu buka URL terakhirnya.
+        // v1.7: lewat loadCurrentProfileUrl() — koneksi diperiksa dulu,
+        // kalau offline langsung tampil error rapi (bukan error mentah).
         restoreCookies(profileId, new Runnable() {
             @Override
             public void run() {
-                String url = prefs(profileId).getString(MainActivity.KEY_LAST_URL, MainActivity.HOME_URL);
-                if (url == null || url.isEmpty()) url = MainActivity.HOME_URL;
-                webView.loadUrl(url);
+                loadCurrentProfileUrl();
             }
         });
     }
@@ -410,18 +467,28 @@ public class BrowserActivity extends Activity {
             toolbarSub.setText("M" + profileId + "  •  muse.ai");
         }
         if (bottomStatus != null) {
-            String stored = prefs(profileId).getString(MainActivity.KEY_COOKIES, "");
-            boolean confirmed = prefs(profileId).getBoolean(
-                    MainActivity.KEY_LOGIN_CONFIRMED, false);
-            // v1.5: login = flag halaman DAN cookie penanda login bernilai token.
-            int c = LoginStatus.isProfileLoggedIn(stored, confirmed)
-                    ? LoginStatus.authCookieCount(stored) : 0;
-            bottomStatus.setText("M" + profileId + "  •  muse.ai  •  "
-                    + (c > 0 ? "SESI TERSIMPAN (" + c + ")" : "BELUM LOGIN"));
-            bottomStatus.setCompoundDrawablesWithIntrinsicBounds(
-                    iconSmall(c > 0 ? R.drawable.ic_check : R.drawable.ic_circle, GREEN),
-                    null, null, null);
-            bottomStatus.setCompoundDrawablePadding(dp(6));
+            // v1.7: saat halaman GAGAL dimuat, JANGAN klaim sesi tersimpan /
+            // login — status jadi TIDAK ADA KONEKSI (flag login sesi lama
+            // tidak membuat aplikasi mengklaim sedang login).
+            if (pageLoadFailed) {
+                bottomStatus.setText("M" + profileId + "  •  muse.ai  •  TIDAK ADA KONEKSI");
+                bottomStatus.setCompoundDrawablesWithIntrinsicBounds(
+                        iconSmall(R.drawable.ic_refresh, GREEN), null, null, null);
+                bottomStatus.setCompoundDrawablePadding(dp(6));
+            } else {
+                String stored = prefs(profileId).getString(MainActivity.KEY_COOKIES, "");
+                boolean confirmed = prefs(profileId).getBoolean(
+                        MainActivity.KEY_LOGIN_CONFIRMED, false);
+                // v1.5: login = flag halaman DAN cookie penanda login bernilai token.
+                int c = LoginStatus.isProfileLoggedIn(stored, confirmed)
+                        ? LoginStatus.authCookieCount(stored) : 0;
+                bottomStatus.setText("M" + profileId + "  •  muse.ai  •  "
+                        + (c > 0 ? "SESI TERSIMPAN (" + c + ")" : "BELUM LOGIN"));
+                bottomStatus.setCompoundDrawablesWithIntrinsicBounds(
+                        iconSmall(c > 0 ? R.drawable.ic_check : R.drawable.ic_circle, GREEN),
+                        null, null, null);
+                bottomStatus.setCompoundDrawablePadding(dp(6));
+            }
         }
         // v1.6: avatar + uptime ikut status login terbaru (dipanggil juga
         // dari checkPageLoginStatus setiap kali flag berubah).
@@ -432,9 +499,17 @@ public class BrowserActivity extends Activity {
      *  Hanya tampil saat profil SUDAH LOGIN (flag halaman DAN cookie
      *  token, sinyal yang sama dengan status kartu). Saat BELUM login
      *  keduanya GONE — tidak pernah tampil 00:00:00. Dihitung dari
-     *  KEY_LOGIN_SINCE yang sama dengan timer kartu profil. */
+     *  KEY_LOGIN_SINCE yang sama dengan timer kartu profil.
+     *  v1.7: saat halaman GAGAL dimuat (pageLoadFailed) keduanya JUGA
+     *  GONE — timer tidak boleh berjalan dan aplikasi tidak boleh
+     *  mengklaim login saat halaman tidak termuat sama sekali. */
     private void updateBottomUptime() {
         if (bottomAvatar == null || bottomUptime == null) return;
+        if (pageLoadFailed) {
+            bottomAvatar.setVisibility(View.GONE);
+            bottomUptime.setVisibility(View.GONE);
+            return;
+        }
         boolean logged = LoginStatus.isProfileLoggedIn(
                 prefs(profileId).getString(MainActivity.KEY_COOKIES, ""),
                 prefs(profileId).getBoolean(MainActivity.KEY_LOGIN_CONFIRMED, false));
@@ -450,9 +525,14 @@ public class BrowserActivity extends Activity {
         bottomUptime.setText("LOGIN " + formatElapsed(System.currentTimeMillis() - since));
     }
 
-    /** Timer uptime: update HANYA teks uptime tiap 1 detik. */
+    /** Timer uptime: update HANYA teks uptime tiap 1 detik.
+     *  v1.7: tidak dinyalakan saat halaman gagal dimuat. */
     private void startUptimeTimer() {
         uptimeHandler.removeCallbacks(uptimeRunnable);
+        if (pageLoadFailed) {
+            updateBottomUptime();
+            return;
+        }
         updateBottomUptime();
         uptimeHandler.postDelayed(uptimeRunnable, 1000);
     }
@@ -489,12 +569,23 @@ public class BrowserActivity extends Activity {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
+                // Navigasi baru dimulai: reset flag gagal + sembunyikan
+                // tampilan error (kalau load baru ini gagal lagi, error
+                // akan ditampilkan ulang oleh onReceivedError).
+                pageLoadFailed = false;
+                hideErrorView();
+                updateToolbar();
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                // v1.7: onPageFinished TETAP dipanggil walau load gagal —
+                // jadi kalau flag gagal menyala, JANGAN anggap load ini
+                // sukses (jangan simpan URL/cookie, jangan cek status login).
+                if (pageLoadFailed) return;
                 if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+                    loadRetryCount = 0; // load sukses — reset hitungan retry.
                     prefs(profileId).edit()
                             .putString(MainActivity.KEY_LAST_URL, url)
                             .putLong(MainActivity.KEY_LAST_OPENED, System.currentTimeMillis())
@@ -503,8 +594,230 @@ public class BrowserActivity extends Activity {
                     checkPageLoginStatus();
                 }
             }
+
+            // v1.7: error load frame utama (API 23+). Sub-frame diabaikan
+            // (isForMainFrame) supaya iklan/iframe gagal tidak memicu error.
+            @Override
+            @android.annotation.TargetApi(Build.VERSION_CODES.M)
+            public void onReceivedError(WebView view, WebResourceRequest request,
+                                        WebResourceError error) {
+                super.onReceivedError(view, request, error);
+                if (request == null || !request.isForMainFrame()) return;
+                int code = (error == null) ? -1 : error.getErrorCode();
+                handleLoadError(code);
+            }
+
+            // v1.7: error load frame utama di API 21-22 (callback lama ini
+            // hanya dipanggil untuk frame utama).
+            @Override
+            @SuppressWarnings("deprecation")
+            public void onReceivedError(WebView view, int errorCode,
+                                        String description, String failingUrl) {
+                super.onReceivedError(view, errorCode, description, failingUrl);
+                handleLoadError(errorCode);
+            }
+
+            // v1.7: error HTTP frame utama (mis. 404/500/502) — tampilkan
+            // error rapi juga (tanpa retry otomatis, ini salah server).
+            @Override
+            @android.annotation.TargetApi(Build.VERSION_CODES.M)
+            public void onReceivedHttpError(WebView view, WebResourceRequest request,
+                                            android.webkit.WebResourceResponse errorResponse) {
+                super.onReceivedHttpError(view, request, errorResponse);
+                if (request == null || !request.isForMainFrame()) return;
+                int code = (errorResponse == null) ? 0 : errorResponse.getStatusCode();
+                pageLoadFailed = true;
+                retryHandler.removeCallbacks(retryRunnable);
+                updateToolbar();
+                stopUptimeTimer();
+                showError("GAGAL MEMUAT",
+                        "muse.ai tidak dapat dimuat (server mengembalikan error "
+                                + code + "). Coba lagi.");
+            }
         });
         webView.setWebChromeClient(new WebChromeClient());
+    }
+
+    // ---------- Error koneksi + retry otomatis (v1.7) ----------
+
+    /** True bila HP punya koneksi aktif (WiFi/seluler/Ethernet/VPN).
+     *  Hanya untuk memutuskan apakah WebView perlu mencoba load atau
+     *  langsung tampilkan error — bukan untuk menyalahkan pengguna. */
+    private boolean isOnline() {
+        ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        if (cm == null) return true; // tidak bisa memeriksa — biarkan WebView mencoba.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            android.net.Network n = cm.getActiveNetwork();
+            if (n == null) return false;
+            NetworkCapabilities cap = cm.getNetworkCapabilities(n);
+            return cap != null && (cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    || cap.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                    || cap.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                    || cap.hasTransport(NetworkCapabilities.TRANSPORT_VPN));
+        } else {
+            android.net.NetworkInfo info = cm.getActiveNetworkInfo();
+            return info != null && info.isConnected();
+        }
+    }
+
+    /** v1.7: satu pintu untuk memuat URL profil ini — periksa koneksi dulu.
+     *  Kalau offline, langsung tampilkan error rapi (jangan biarkan WebView
+     *  menampilkan halaman error mentah). Kalau online, muat seperti biasa. */
+    private void loadCurrentProfileUrl() {
+        if (webView == null) return;
+        String url = prefs(profileId).getString(MainActivity.KEY_LAST_URL, MainActivity.HOME_URL);
+        if (url == null || url.isEmpty()) url = MainActivity.HOME_URL;
+        if (!isOnline()) {
+            pageLoadFailed = true;
+            retryHandler.removeCallbacks(retryRunnable);
+            updateToolbar();
+            stopUptimeTimer();
+            showError("TIDAK ADA KONEKSI", "muse.ai tidak dapat dimuat, coba lagi.");
+            return;
+        }
+        hideErrorView();
+        webView.loadUrl(url);
+    }
+
+    /**
+     * v1.7: satu pintu untuk error load jaringan frame utama. Kode yang
+     * layak di-retry otomatis (gagal sesaat, sering pulih sendiri):
+     * HOST_LOOKUP (-2, ERR_NAME_NOT_RESOLVED — yang dialami Wily padahal
+     * koneksi normal, YouTube lancar), CONNECT (-6), TIMEOUT (-8),
+     * IO (-7), UNKNOWN (-1). Setelah 3x percobaan gagal, tampilkan
+     * error rapi. Error lain langsung tampilkan error tanpa retry.
+     */
+    private void handleLoadError(int errorCode) {
+        pageLoadFailed = true;
+        retryHandler.removeCallbacks(retryRunnable);
+        updateToolbar();
+        stopUptimeTimer();
+        boolean retryable = errorCode == WebViewClient.ERROR_HOST_LOOKUP
+                || errorCode == WebViewClient.ERROR_CONNECT
+                || errorCode == WebViewClient.ERROR_TIMEOUT
+                || errorCode == WebViewClient.ERROR_IO
+                || errorCode == WebViewClient.ERROR_UNKNOWN;
+        if (retryable && loadRetryCount < MAX_LOAD_RETRIES) {
+            loadRetryCount++;
+            retryHandler.postDelayed(retryRunnable, RETRY_DELAY_MS);
+            return;
+        }
+        showError("GAGAL MEMUAT", "muse.ai tidak dapat dimuat, coba lagi.");
+    }
+
+    private void showError(String title, String reason) {
+        if (errorView == null) return;
+        if (errorTitle != null) errorTitle.setText(title);
+        if (errorReason != null) errorReason.setText(reason);
+        errorView.setVisibility(View.VISIBLE);
+        // WebView disembunyikan juga supaya halaman error mentah Android
+        // di baliknya tidak bisa mengintip lewat celah layout apa pun.
+        if (webView != null) webView.setVisibility(View.INVISIBLE);
+    }
+
+    private void hideErrorView() {
+        if (errorView != null) errorView.setVisibility(View.GONE);
+        if (webView != null) webView.setVisibility(View.VISIBLE);
+    }
+
+    /** v1.7: tampilan error koneksi DALAM APLIKASI, gaya pixel, terbaca di
+     *  kedua tema (latar BG tidak transparan, teks TEXT/MUTED, aksen GREEN).
+     *  Pesan TIDAK menyalahkan mode pesawat/WiFi — kegagalan ini terbukti
+     *  bisa terjadi saat koneksi normal (DNS muse.ai gagal sesaat). */
+    private LinearLayout buildErrorView() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(android.view.Gravity.CENTER);
+        box.setBackgroundColor(BG);
+        box.setPadding(dp(24), dp(24), dp(24), dp(24));
+
+        ImageView iv = new ImageView(this);
+        iv.setImageResource(R.drawable.ic_refresh);
+        iv.setColorFilter(GREEN);
+        LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(48), dp(48));
+        ivLp.setMargins(0, 0, 0, dp(16));
+        ivLp.gravity = android.view.Gravity.CENTER_HORIZONTAL;
+        iv.setLayoutParams(ivLp);
+        box.addView(iv);
+
+        errorTitle = new TextView(this);
+        errorTitle.setText("GAGAL MEMUAT");
+        errorTitle.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        errorTitle.setTextSize(18);
+        errorTitle.setTextColor(TEXT);
+        errorTitle.setGravity(android.view.Gravity.CENTER);
+        errorTitle.setSingleLine(true);
+        errorTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        box.addView(errorTitle);
+
+        errorReason = new TextView(this);
+        errorReason.setText("muse.ai tidak dapat dimuat, coba lagi.");
+        errorReason.setTypeface(Typeface.MONOSPACE);
+        errorReason.setTextSize(13);
+        errorReason.setTextColor(MUTED);
+        errorReason.setGravity(android.view.Gravity.CENTER);
+        LinearLayout.LayoutParams rsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rsLp.setMargins(0, dp(10), 0, dp(24));
+        errorReason.setLayoutParams(rsLp);
+        box.addView(errorReason);
+
+        Button retryBtn = new Button(this);
+        retryBtn.setText("MUAT ULANG");
+        retryBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        retryBtn.setAllCaps(false);
+        retryBtn.setTextSize(14);
+        retryBtn.setTextColor(PRIMARY_BTN_TEXT);
+        GradientDrawable rb = new GradientDrawable();
+        rb.setColor(GREEN);
+        rb.setStroke(dp(2), GREEN_DARK);
+        rb.setCornerRadius(0);
+        retryBtn.setBackground(rb);
+        retryBtn.setMinHeight(0);
+        retryBtn.setMinimumHeight(0);
+        retryBtn.setCompoundDrawablesWithIntrinsicBounds(
+                icon(R.drawable.ic_refresh, PRIMARY_BTN_TEXT), null, null, null);
+        retryBtn.setCompoundDrawablePadding(dp(8));
+        LinearLayout.LayoutParams rbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+        retryBtn.setLayoutParams(rbLp);
+        retryBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                loadRetryCount = 0; // percobaan manual — hitungan retry direset.
+                hideErrorView();
+                loadCurrentProfileUrl();
+            }
+        });
+        box.addView(retryBtn);
+
+        Button backBtn = new Button(this);
+        backBtn.setText("KEMBALI KE DAFTAR");
+        backBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        backBtn.setAllCaps(false);
+        backBtn.setTextSize(14);
+        backBtn.setTextColor(TEXT);
+        GradientDrawable bb = new GradientDrawable();
+        bb.setColor(TOOLBAR_BG);
+        bb.setStroke(dp(2), BORDER);
+        bb.setCornerRadius(0);
+        backBtn.setBackground(bb);
+        backBtn.setMinHeight(0);
+        backBtn.setMinimumHeight(0);
+        backBtn.setCompoundDrawablesWithIntrinsicBounds(
+                icon(R.drawable.ic_back, TEXT), null, null, null);
+        backBtn.setCompoundDrawablePadding(dp(8));
+        LinearLayout.LayoutParams bbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+        bbLp.setMargins(0, dp(10), 0, 0);
+        backBtn.setLayoutParams(bbLp);
+        backBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                saveCurrentAndFinish();
+            }
+        });
+        box.addView(backBtn);
+
+        return box;
     }
 
     // ---------- Menu hamburger (v1.5) ----------
@@ -739,6 +1052,7 @@ public class BrowserActivity extends Activity {
     private void switchProfile(final int targetId) {
         if (switching || targetId == profileId) return;
         switching = true;
+        loadRetryCount = 0; // profil baru = hitungan retry baru.
         Toast.makeText(this, "Menyimpan sesi " + profileName + "...", Toast.LENGTH_SHORT).show();
         saveCookies(profileId);
         final String targetName = "Akun Muse " + targetId;
@@ -752,10 +1066,8 @@ public class BrowserActivity extends Activity {
                         profileName = targetName;
                         applyMode();
                         updateToolbar();
-                        String url = prefs(profileId).getString(
-                                MainActivity.KEY_LAST_URL, MainActivity.HOME_URL);
-                        if (url == null || url.isEmpty()) url = MainActivity.HOME_URL;
-                        webView.loadUrl(url);
+                        // v1.7: lewat helper — koneksi diperiksa dulu.
+                        loadCurrentProfileUrl();
                         Toast.makeText(BrowserActivity.this,
                                 "Beralih ke " + targetName, Toast.LENGTH_SHORT).show();
                         switching = false;
@@ -962,6 +1274,7 @@ public class BrowserActivity extends Activity {
     protected void onDestroy() {
         pickerTimerHandler.removeCallbacks(pickerTimerRunnable);
         uptimeHandler.removeCallbacks(uptimeRunnable);
+        retryHandler.removeCallbacks(retryRunnable);
         if (webView != null) {
             webView.destroy();
             webView = null;

@@ -6,6 +6,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.os.Handler;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -16,7 +18,9 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -46,6 +50,20 @@ import java.util.Locale;
  * v1.5 reset SEMUA profil ke BELUM LOGIN; profil TANPA BATAS (tombol
  * + TAMBAH PROFIL, jumlah disimpan); timer login realtime per profil +
  * riwayat login terakhir di kartu.
+ * v1.6: HAPUS AKUN benar-benar menghapus (Math.max(1, n), dulu Math.max(5,
+ * n) meng-clamp jumlah balik ke 5); penyebut ringkasan dinamis n/N; uptime
+ * + avatar di bar bawah BrowserActivity saat sudah login.
+ * v1.7: BACKGROUND GAMBAR di layar utama — wallpaper anime kiriman Wily
+ * (cewek berseragam pegang kamera, langit biru + awan, 828x1792, file
+ * res/drawable/app_background.jpg) sebagai latar di belakang konten
+ * (ImageView CENTER_CROP di dasar FrameLayout) + scrim di atas gambar,
+ * di bawah konten: hitam 60% di MALAM, putih 60% di SIANG — supaya teks
+ * tetap terbaca di kedua tema walau gambar langitnya terang. Kartu
+ * memakai CARD semi-transparan (alpha E6, ~90%) supaya sedikit latar
+ * terlihat tapi teks di kartu tetap kontras penuh. Bitmap di-decode
+ * sekali di onCreate sebagai RGB_565 (828x1792, ~3 MB) dan di-recycle
+ * di onDestroy — scroll tetap halus, tidak OOM. BrowserActivity TIDAK
+ * diubah (WebView menutupi layar penuh).
  * Bukan aplikasi resmi Meta/Muse. Login manual oleh pengguna,
  * cookie/sesi hanya disimpan lokal di HP ini (SharedPreferences privat).
  */
@@ -105,8 +123,14 @@ public class MainActivity extends Activity {
     private int RED_BORDER;
     private int RED_BG;
     private int PRIMARY_BTN_TEXT;
+    // v1.7: scrim di atas background gambar, di bawah konten — hitam 60%
+    // di MALAM, putih 60% di SIANG (lihat resolveTheme). Diisi resolveTheme().
+    private int SCRIM;
     private boolean appliedDark;
     private ImageButton themeBtn;
+    // v1.7: background gambar (wallpaper anime) + scrim. Bitmap di-decode
+    // sekali di onCreate dan di-recycle di onDestroy.
+    private Bitmap bgBitmap;
 
     private LinearLayout listContainer;
     private LinearLayout summaryContainer;
@@ -129,14 +153,35 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         resolveTheme();
 
+        // v1.7: FrameLayout — background gambar di DASAR, scrim di atasnya,
+        // ScrollView (konten) paling atas. Urutan addView menentukan
+        // z-order: yang ditambahkan belakangan tampil di depan.
+        FrameLayout frame = new FrameLayout(this);
+        ImageView bgView = new ImageView(this);
+        bgView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        bgBitmap = loadBackgroundBitmap();
+        if (bgBitmap != null) bgView.setImageBitmap(bgBitmap);
+        frame.addView(bgView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        View scrimView = new View(this);
+        scrimView.setBackgroundColor(SCRIM);
+        frame.addView(scrimView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(BG);
+        // Transparan (bukan BG lagi) supaya gambar + scrim terlihat.
+        scroll.setBackgroundColor(0x00000000);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(16), dp(20), dp(16), dp(24));
         scroll.addView(root, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        setContentView(scroll);
+        frame.addView(scroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        setContentView(frame);
 
         // Header pixel v1.2: logo M kotak + judul + sub, sebaris dan rapi.
         LinearLayout header = new LinearLayout(this);
@@ -365,6 +410,18 @@ public class MainActivity extends Activity {
         stopLoginTimer();
     }
 
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        stopLoginTimer();
+        // v1.7: bebaskan memori background gambar (recreate() saat ganti
+        // tema membuat activity baru; bitmap lama harus di-recycle).
+        if (bgBitmap != null && !bgBitmap.isRecycled()) {
+            bgBitmap.recycle();
+            bgBitmap = null;
+        }
+    }
+
     private void buildProfileCards() {
         timerViews.clear();
         updateThemeIcon();
@@ -582,17 +639,46 @@ public class MainActivity extends Activity {
     private void resolveTheme() {
         appliedDark = isDarkTheme();
         if (appliedDark) {
-            BG = 0xFF0B1210; CARD = 0xFF121E19; CARD2 = 0xFF0F1A15;
+            BG = 0xFF0B1210;
+            // v1.7: CARD/CARD2 semi-transparan (alpha E6, ~90%) supaya latar
+            // gambar sedikit terlihat lewat kartu, tapi teks di kartu tetap
+            // kontras penuh. SCRIM hitam 60% di atas gambar.
+            CARD = 0xE6121E19; CARD2 = 0xE60F1A15;
+            SCRIM = 0x99000000;
             BORDER = 0xFF2A4A3A; GREEN = 0xFF4ADE80; GREEN_DARK = 0xFF16A34A;
             GREEN_DEEP = 0xFF0F2A1E; TEXT = 0xFFEAFFF3; MUTED = 0xFFA9C6B4;
             RED = 0xFFF87171; RED_BORDER = 0xFF7A3A3A; RED_BG = 0xFF3A0F0F;
             PRIMARY_BTN_TEXT = 0xFF052E16;
         } else {
-            BG = 0xFFF2F5F2; CARD = 0xFFFFFFFF; CARD2 = 0xFFE8EFEA;
+            BG = 0xFFF2F5F2;
+            // v1.7: kartu putih 90% + SCRIM putih 60% — gambar langit yang
+            // terang jadi pudar, teks gelap (TEXT/MUTED/GREEN tua) tetap
+            // terbaca jelas di tema SIANG.
+            CARD = 0xE6FFFFFF; CARD2 = 0xE6E8EFEA;
+            SCRIM = 0x99FFFFFF;
             BORDER = 0xFFC8D8CE; GREEN = 0xFF16A34A; GREEN_DARK = 0xFF15803D;
             GREEN_DEEP = 0xFFDCFCE7; TEXT = 0xFF0F1F16; MUTED = 0xFF4B6355;
             RED = 0xFFDC2626; RED_BORDER = 0xFFE5A3A3; RED_BG = 0xFFFEE2E2;
             PRIMARY_BTN_TEXT = 0xFFFFFFFF;
+        }
+    }
+
+    /**
+     * v1.7: decode background gambar sekali, sebagai RGB_565 (2 byte/px)
+     * dan tanpa scaling otomatis sistem (inScaled=false) — file aslinya
+     * sudah ukuran HP (828x1792), jadi tidak perlu downscale lagi dan
+     * tidak membebani memori (~3 MB). CENTER_CROP di ImageView yang
+     * mengatur penyesuaian ke layar tanpa distorsi (tidak gepeng).
+     */
+    private Bitmap loadBackgroundBitmap() {
+        try {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inPreferredConfig = Bitmap.Config.RGB_565;
+            o.inScaled = false;
+            return BitmapFactory.decodeResource(
+                    getResources(), R.drawable.app_background, o);
+        } catch (OutOfMemoryError e) {
+            return null; // tanpa background, aplikasi tetap jalan normal.
         }
     }
 
