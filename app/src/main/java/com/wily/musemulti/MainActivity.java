@@ -100,6 +100,21 @@ import java.util.Locale;
  * Total Cookie vs Token Muse diperjelas; (d) mode gelap web diperbaiki
  * di BrowserActivity (diterapkan ulang saat ganti tema + dijaga
  * MutationObserver + colorScheme + verifikasi baca-balik).
+ * v2.1 (BUKTI HP Wily, video + screenshot 4 Des 2026 ~06:09 dan
+ * ~06:18-06:19 WIB, v2.0): (a) mode gelap web MASIH GAGAL (halaman gelap
+ * hanya 1 frame, selebihnya putih) + Token Gratis TIDAK terdeteksi —
+ * diperbaiki di BrowserActivity: Activity melaporkan night mode
+ * sungguhan (attachBaseContext + recreate saat nilai gelap berubah),
+ * guard gelap periodik 1 detik yang diserialisasi (tanpa reload), TOKEN_JS
+ * diperluas + pindai periodik 5 detik; (b) BUG SESI BOCOR — buka profil
+ * kosong malah login sebagai profil lain: onCreate BrowserActivity
+ * sekarang clear dulu baru restore cookie target, DITAMBAH migrasi
+ * sekali jalan yang membersihkan cookie kontaminasi + dedup sesi yang
+ * sama di dua profil (migrateV21SessionLeak); (c) logo header ikut tema
+ * (latar kotak + piksel putih ikon jadi transparan); (d) SEMUA dialog
+ * ikut tema aplikasi (themeDialog) — dulu dialog "Ubah Nama Profil"
+ * putih di mode gelap dan teks inputnya hilang; (e) kartu Token Gratis
+ * tampil juga di KARTU PROFIL dekat avatar (tokenLineText).
  * Bukan aplikasi resmi Meta/Muse. Login manual oleh pengguna,
  * cookie/sesi hanya disimpan lokal di HP ini (SharedPreferences privat).
  */
@@ -166,6 +181,11 @@ public class MainActivity extends Activity {
     // tersimpan + flag + timestamp + riwayat) — hitungan login v1.1-v1.4
     // terbukti tidak bisa dipercaya dan Wily memastikan belum ada yang login.
     public static final String KEY_MIGRATED_V15 = "migrated_v15_login_fix";
+    // Sekali jalan di v2.1 (disimpan di PREF_SETTINGS, bukan per profil):
+    // bersihkan kontaminasi SESI BOCOR antar profil (lihat
+    // migrateV21SessionLeak) — cookie profil lain yang tersimpan di
+    // profil yang salah + duplikat sesi yang sama di dua profil.
+    public static final String KEY_MIGRATED_V21_SESSION_LEAK = "migrated_v21_session_leak";
     // Pengaturan global (bukan per profil): jumlah profil saat ini.
     public static final String PREF_SETTINGS = "muse_multi_settings";
     // v1.5: jumlah profil, default 5 (data lama tetap kebawa). Tiap ketuk
@@ -201,6 +221,11 @@ public class MainActivity extends Activity {
     // files/muse_icon.png ada, huruf "M" (TextView) bila tidak ada.
     private ImageView headerLogoImg;
     private TextView headerLogoText;
+    // v2.1: wadah logo header — latarnya diterapkan ulang di
+    // refreshHeaderLogo() supaya ikut tema (gelap di MALAM/SYSTEM-gelap,
+    // terang di SIANG); ikon di dalamnya dibuat transparan di bagian
+    // putihnya (whiteToTransparent) supaya tidak menutupi kotak.
+    private android.widget.FrameLayout headerLogoBox;
     // v1.7: background gambar (wallpaper anime) + scrim. Bitmap di-decode
     // sekali di onCreate dan di-recycle di onDestroy.
     private Bitmap bgBitmap;
@@ -231,6 +256,60 @@ public class MainActivity extends Activity {
             timerHandler.postDelayed(this, 1000);
         }
     };
+
+    /**
+     * v2.1: BUNGKUS base context supaya Activity MELAPORKAN uiMode night
+     * SUNGGUHAN ke Resources/WebView. Bukti HP Wily (video 4 Des 2026
+     * ~06:09 WIB, v2.0): chrome aplikasi ikut tema dengan benar, tapi
+     * halaman web hanya gelap 1 frame lalu putih lagi — native darkening
+     * TIDAK PERNAH aktif karena aplikasi hanya mengganti warna manual,
+     * bukan night mode sungguhan. Dengan wrap ini, uiMode yang dilihat
+     * WebView (dan Resources Activity) adalah hasil keputusan tema:
+     * MALAM -> NIGHT_YES, SIANG -> NIGHT_NO, SYSTEM -> ikut perangkat.
+     * Dipanggil dari attachBaseContext (sebelum onCreate) — WebView yang
+     * dibuat di onCreate langsung melihat config yang benar, jadi
+     * setAlgorithmicDarkeningAllowed(true) di API 33+ BENAR-BENAR
+     * menggelapkan halaman sejak awal load.
+     */
+    public static Context wrapNightContext(Context base) {
+        try {
+            String m = base.getSharedPreferences(PREF_SETTINGS, Context.MODE_PRIVATE)
+                    .getString(KEY_THEME, "system");
+            Configuration config = new Configuration(
+                    base.getResources().getConfiguration());
+            int sysNight = config.uiMode & Configuration.UI_MODE_NIGHT_MASK;
+            boolean wantDark = ProfileStats.resolveDark(
+                    m, sysNight == Configuration.UI_MODE_NIGHT_YES);
+            int newNight = wantDark ? Configuration.UI_MODE_NIGHT_YES
+                    : Configuration.UI_MODE_NIGHT_NO;
+            config.uiMode = (config.uiMode & ~Configuration.UI_MODE_NIGHT_MASK)
+                    | newNight;
+            return base.createConfigurationContext(config);
+        } catch (Exception e) {
+            return base; // gagal membungkus — lanjut tanpa night mode.
+        }
+    }
+
+    /** v2.1: True bila PERANGKAT sedang mode gelap — dibaca dari konteks
+     *  aplikasi yang TIDAK dibungkus (nilai sistem yang hidup, bukan
+     *  salinan beku dari attachBaseContext). Dipakai cabang SYSTEM di
+     *  isDarkTheme() supaya perubahan tema sistem saat dijeda tetap
+     *  terdeteksi di onResume. */
+    public static boolean isSystemDark(Context ctx) {
+        try {
+            int night = ctx.getApplicationContext().getResources()
+                    .getConfiguration().uiMode
+                    & Configuration.UI_MODE_NIGHT_MASK;
+            return night == Configuration.UI_MODE_NIGHT_YES;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @Override
+    protected void attachBaseContext(Context newBase) {
+        super.attachBaseContext(wrapNightContext(newBase));
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -303,6 +382,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT));
         logoBox.addView(logo);
         headerLogoText = logo;
+        headerLogoBox = logoBox;
         header.addView(logoBox);
         refreshHeaderLogo();
 
@@ -433,6 +513,7 @@ public class MainActivity extends Activity {
         migrateLegacyCookieStatus();
         migrateV14LoginStatus();
         migrateV15LoginStatus();
+        migrateV21SessionLeak();
         buildProfileCards();
     }
 
@@ -500,6 +581,111 @@ public class MainActivity extends Activity {
                     .remove(KEY_LOGIN_SINCE)
                     .remove(KEY_LOGIN_HISTORY)
                     .putBoolean(KEY_MIGRATED_V15, true).apply();
+        }
+    }
+
+    /**
+     * Migrasi v2.1 (sekali jalan, flag di PREF_SETTINGS): bersihkan
+     * kontaminasi BUG SESI BOCOR (bukti HP Wily 4 Des 2026 ~06:18 WIB —
+     * buka "Akun Muse 2" yang kosong malah langsung login sebagai
+     * Muse 1; Total Cookie jadi dobel 15+15=30). Penyebab: onCreate
+     * BrowserActivity dulu langsung restoreCookies -> load TANPA
+     * clearWebViewData dulu, padahal CookieManager adalah singleton
+     * se-proses — WebView baru mewarisi cookie profil sebelumnya, lalu
+     * saveCookies menyimpan sesi bocor itu ke profil yang salah.
+     * Dua langkah (KEDUANYA perlu — langkah (a) saja TIDAK cukup karena
+     * kebocoran itu sudah terlanjur membalik flag login Muse 2 jadi
+     * confirmed=true):
+     * (a) Profil yang BELUM login-confirmed tapi punya KEY_COOKIES:
+     *     hapus KEY_COOKIES-nya (itu kontaminasi atau cookie anonim
+     *     pengunjung; login asli berstatus confirmed jadi aman).
+     * (b) DEDUP sesi identik: dua profil atau lebih yang KEY_COOKIES-nya
+     *     SAMA PERSIS (sesi yang sama bocor ke profil lain — cookie sesi
+     *     itu unik per akun, jadi kesamaan persis = kontaminasi):
+     *     pertahankan profil dengan login paling AWAL (KEY_LOGIN_SINCE /
+     *     KEY_LAST_LOGIN_MILLIS terkecil, lalu id terkecil); profil lain
+     *     dibersihkan (cookie + flag login + timestamp + riwayat + data
+     *     token + avatar OTOMATIS). Avatar MANUAL milik pengguna TIDAK
+     *     dihapus. Nama custom + URL terakhir + "terakhir dibuka"
+     *     dipertahankan. Sesudah migrasi ini + perbaikan onCreate,
+     *     kebocoran tidak bisa terjadi lagi.
+     */
+    private void migrateV21SessionLeak() {
+        SharedPreferences sp = getSharedPreferences(PREF_SETTINGS, MODE_PRIVATE);
+        if (sp.getBoolean(KEY_MIGRATED_V21_SESSION_LEAK, false)) return;
+        int total = getProfileCount();
+        // (a) belum confirmed tapi punya cookie -> hapus cookie.
+        for (int i = 1; i <= total; i++) {
+            SharedPreferences p = prefs(i);
+            boolean confirmed = p.getBoolean(KEY_LOGIN_CONFIRMED, false);
+            String cookies = p.getString(KEY_COOKIES, "");
+            if (!confirmed && cookies != null && !cookies.trim().isEmpty()) {
+                p.edit().remove(KEY_COOKIES).apply();
+            }
+        }
+        // (b) dedup: kelompokkan profil confirmed berdasarkan isi
+        // KEY_COOKIES yang sama persis.
+        java.util.Map<String, java.util.List<Integer>> groups =
+                new java.util.LinkedHashMap<String, java.util.List<Integer>>();
+        for (int i = 1; i <= total; i++) {
+            SharedPreferences p = prefs(i);
+            if (!p.getBoolean(KEY_LOGIN_CONFIRMED, false)) continue;
+            String c = p.getString(KEY_COOKIES, "");
+            if (c == null || c.trim().isEmpty()) continue;
+            java.util.List<Integer> g = groups.get(c);
+            if (g == null) {
+                g = new java.util.ArrayList<Integer>();
+                groups.put(c, g);
+            }
+            g.add(i);
+        }
+        for (java.util.List<Integer> g : groups.values()) {
+            if (g.size() < 2) continue;
+            int keep = g.get(0);
+            long best = loginTimeFor(prefs(keep));
+            for (int k = 1; k < g.size(); k++) {
+                long t = loginTimeFor(prefs(g.get(k)));
+                if (t < best) {
+                    best = t;
+                    keep = g.get(k);
+                }
+            }
+            for (int id : g) {
+                if (id != keep) cleanContaminatedProfile(id);
+            }
+        }
+        sp.edit().putBoolean(KEY_MIGRATED_V21_SESSION_LEAK, true).apply();
+    }
+
+    /** Waktu login profil untuk migrasi dedup: KEY_LOGIN_SINCE dulu,
+     *  lalu KEY_LAST_LOGIN_MILLIS, lalu 0 (paling awal bila tidak ada). */
+    private long loginTimeFor(SharedPreferences p) {
+        long t = p.getLong(KEY_LOGIN_SINCE, 0);
+        if (t > 0) return t;
+        return p.getLong(KEY_LAST_LOGIN_MILLIS, 0);
+    }
+
+    /** Bersihkan profil yang terkontaminasi sesi profil lain (migrasi
+     *  v2.1): hapus cookie + flag login + timestamp + riwayat login +
+     *  data token + avatar OTOMATIS. Avatar MANUAL milik pengguna TIDAK
+     *  dihapus (file + flag dipertahankan). Nama custom + URL terakhir +
+     *  "terakhir dibuka" dipertahankan. */
+    private void cleanContaminatedProfile(int id) {
+        SharedPreferences p = prefs(id);
+        boolean manual = p.getBoolean(KEY_AVATAR_MANUAL, false);
+        p.edit().remove(KEY_COOKIES)
+                .remove(KEY_LOGIN_CONFIRMED)
+                .remove(KEY_LOGIN_SINCE)
+                .remove(KEY_LOGIN_HISTORY)
+                .remove(KEY_LAST_LOGIN_MILLIS)
+                .remove(KEY_TOKEN_COUNT)
+                .remove(KEY_TOKEN_PCT)
+                .remove(KEY_TOKEN_TIME)
+                .remove(KEY_AVATAR_URL)
+                .apply();
+        if (!manual) {
+            p.edit().remove(KEY_AVATAR_MANUAL).apply();
+            ProfileAvatar.deleteAvatar(this, id);
         }
     }
 
@@ -776,6 +962,31 @@ public class MainActivity extends Activity {
         return box;
     }
 
+    /** v2.1: True bila profil ini punya data Token Gratis hasil deteksi
+     *  (jumlah ATAU % diketahui). Dipakai warna baris token di kartu. */
+    private boolean tokenDetected(int pid) {
+        SharedPreferences pr = prefs(pid);
+        return pr.getLong(KEY_TOKEN_COUNT, -1) >= 0
+                || pr.getInt(KEY_TOKEN_PCT, -1) >= 0;
+    }
+
+    /** v2.1: teks baris Token Gratis di kartu profil (per akun):
+     *  "Token: 1.5M • 75% tersisa" / "Token: 75% tersisa" /
+     *  "Token: 850K" / "Token: —" bila belum terdeteksi. TIDAK PERNAH
+     *  angka palsu — "—" berarti deteksi belum menemukan indikatornya. */
+    private String tokenLineText(int pid) {
+        SharedPreferences pr = prefs(pid);
+        long c = pr.getLong(KEY_TOKEN_COUNT, -1);
+        int pc = pr.getInt(KEY_TOKEN_PCT, -1);
+        if (c < 0 && pc < 0) return "Token: —";
+        if (c >= 0 && pc >= 0) {
+            return "Token: " + ProfileStats.formatCompact(c)
+                    + " • " + pc + "% tersisa";
+        }
+        if (pc >= 0) return "Token: " + pc + "% tersisa";
+        return "Token: " + ProfileStats.formatCompact(c);
+    }
+
     /**
      * v2.0: kartu TOKEN GRATIS (per akun). Data disimpan PER PROFIL oleh
      * BrowserActivity (KEY_TOKEN_COUNT / KEY_TOKEN_PCT / KEY_TOKEN_TIME);
@@ -1013,9 +1224,17 @@ public class MainActivity extends Activity {
      *  baru selesai diunduh BrowserActivity saat pengguna kembali). */
     private void refreshHeaderLogo() {
         if (headerLogoImg == null || headerLogoText == null) return;
+        // v2.1: latar kotak logo ikut tema (gelap di MALAM/SYSTEM-gelap,
+        // terang di SIANG) — diterapkan ulang tiap refresh (onCreate +
+        // onResume + sesudah ganti tema) supaya tidak tertinggal putih.
+        if (headerLogoBox != null) headerLogoBox.setBackground(avatarBg());
         Bitmap bmp = ProfileAvatar.loadMuseIcon(this);
         if (bmp != null) {
-            headerLogoImg.setImageBitmap(bmp);
+            // v2.1: piksel hampir-putih (latar favicon) jadi transparan
+            // supaya tanda "M" biru duduk langsung di atas kotak bertema
+            // (bukan kotak putih di tengah mode gelap).
+            Bitmap shown = ProfileAvatar.whiteToTransparent(bmp);
+            headerLogoImg.setImageBitmap(shown != null ? shown : bmp);
             headerLogoImg.setVisibility(View.VISIBLE);
             headerLogoText.setVisibility(View.GONE);
         } else {
@@ -1113,14 +1332,10 @@ public class MainActivity extends Activity {
     }
 
     /** True bila tema yang berlaku sekarang adalah gelap. SYSTEM membaca
-     *  Configuration.uiMode dari sistem HP (auto-detect, bukan hardcode). */
+     *  uiMode HIDUP dari konteks aplikasi (isSystemDark), bukan salinan
+     *  beku attachBaseContext — supaya auto-detect tetap benar. */
     private boolean isDarkTheme() {
-        String m = themeMode();
-        if ("dark".equals(m)) return true;
-        if ("light".equals(m)) return false;
-        int night = getResources().getConfiguration().uiMode
-                & Configuration.UI_MODE_NIGHT_MASK;
-        return night == Configuration.UI_MODE_NIGHT_YES;
+        return ProfileStats.resolveDark(themeMode(), isSystemDark(this));
     }
 
     private void resolveTheme() {
@@ -1440,6 +1655,20 @@ public class MainActivity extends Activity {
         avatarHint.setPadding(0, dp(4), 0, 0);
         card.addView(avatarHint);
 
+        // v2.1: TOKEN GRATIS di kartu profil, dekat avatar — baris kecil
+        // di bawah petunjuk avatar, data PER AKUN (sama dengan kartu
+        // STATISTIK): "Token: 1.5M • 75% tersisa" atau "Token: —" bila
+        // belum terdeteksi. Diperbarui tiap rebuild kartu (onResume).
+        TextView tokenLine = new TextView(this);
+        tokenLine.setText(tokenLineText(profileId));
+        tokenLine.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        tokenLine.setTextSize(11);
+        tokenLine.setTextColor(tokenDetected(profileId) ? GREEN : MUTED);
+        tokenLine.setSingleLine(true);
+        tokenLine.setEllipsize(TextUtils.TruncateAt.END);
+        tokenLine.setPadding(0, dp(4), 0, 0);
+        card.addView(tokenLine);
+
         // Chip status kotak.
         TextView chip = new TextView(this);
         chip.setText(active
@@ -1566,7 +1795,7 @@ public class MainActivity extends Activity {
         resetBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                new AlertDialog.Builder(MainActivity.this)
+                AlertDialog dlg = new AlertDialog.Builder(MainActivity.this)
                         .setTitle("Reset Cookie")
                         .setMessage("Hapus cookie tersimpan " + name + "? " +
                                 "Kamu harus login ulang di profil ini.")
@@ -1596,6 +1825,7 @@ public class MainActivity extends Activity {
                         })
                         .setNegativeButton("Batal", null)
                         .show();
+                        themeDialog(dlg);
             }
         });
         row2.addView(resetBtn);
@@ -1605,12 +1835,67 @@ public class MainActivity extends Activity {
     }
 
     /**
+     * v2.1: SAMAKAN DIALOG DENGAN TEMA APLIKASI. AlertDialog.Builder
+     * bawaan memakai tema Light dari manifest, sehingga di mode gelap
+     * dialog tampil PUTIH dan teks yang disetel warna TEXT (terang)
+     * jadi HILANG — bukti HP Wily 4 Des 2026 ~06:19 WIB: dialog "Ubah
+     * Nama Profil" putih dan "Akun Muse 1" di kolom input tidak terbaca.
+     * Dipanggil SETELAH dialog.show(): latar window = BG aplikasi, SEMUA
+     * TextView (judul, pesan, kolom input) = TEXT, hint = MUTED, tombol
+     * (Batal/Simpan/Hapus) = GREEN. Judul/pesan dicari lewat traversal
+     * view (bukan id internal) supaya tidak bergantung pada id framework.
+     * Berlaku untuk SEMUA dialog: Ubah Nama Profil, Reset Cookie,
+     * Hapus Akun, dan Pindah Profil (BrowserActivity).
+     */
+    private void themeDialog(AlertDialog d) {
+        if (d == null) return;
+        try {
+            if (d.getWindow() != null) {
+                d.getWindow().setBackgroundDrawable(
+                        new android.graphics.drawable.ColorDrawable(BG));
+            }
+            android.view.View decor = d.getWindow() != null
+                    ? d.getWindow().getDecorView() : null;
+            if (decor != null) recolorDialogText(decor);
+            android.widget.Button pb = d.getButton(AlertDialog.BUTTON_POSITIVE);
+            if (pb != null) pb.setTextColor(GREEN);
+            android.widget.Button nb = d.getButton(AlertDialog.BUTTON_NEGATIVE);
+            if (nb != null) nb.setTextColor(GREEN);
+            android.widget.Button zb = d.getButton(AlertDialog.BUTTON_NEUTRAL);
+            if (zb != null) zb.setTextColor(GREEN);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Traversal view dialog: semua TextView -> TEXT; EditText -> TEXT +
+     *  hint MUTED (tombol diwarnai GREEN sesudah traversal oleh
+     *  themeDialog, karena Button juga turunan TextView). */
+    private void recolorDialogText(android.view.View v) {
+        if (v instanceof android.widget.EditText) {
+            android.widget.EditText et = (android.widget.EditText) v;
+            et.setTextColor(TEXT);
+            et.setHintTextColor(MUTED);
+            return;
+        }
+        if (v instanceof TextView) {
+            ((TextView) v).setTextColor(TEXT);
+        }
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                recolorDialogText(g.getChildAt(i));
+            }
+        }
+    }
+
+    /**
      * v2.0: DIALOG EDIT NAMA PROFIL. EditText sudah terisi nama sekarang;
      * Simpan -> normalkan (ProfileStats.normalizeProfileName: spasi luar
      * dibuang, kosong = kembali ke default "Akun Muse N", maks 24 karakter
      * dipotong) -> simpan KEY_PROFILE_NAME -> rebuild kartu. Nama ikut
      * geser saat hapus akun (copyProfilePrefs menyalin semua data profil).
-     * Tidak pernah crash pada input kosong/aneh.
+     * Tidak pernah crash pada input kosong/aneh. Dialog ikut tema
+     * aplikasi (v2.1: themeDialog) supaya teks terbaca di kedua tema.
      */
     private void showRenameDialog(final int profileId) {
         final String def = "Akun Muse " + profileId;
@@ -1622,9 +1907,14 @@ public class MainActivity extends Activity {
         input.setTextSize(16);
         input.setTextColor(TEXT);
         input.setHint(def);
+        // v2.1: hint = MUTED + latar kolom = CARD2 supaya teks/hint
+        // terbaca di KEDUA tema (dialog gelap + teks terang; dialog
+        // terang + teks gelap) — dulu teks terang di atas dialog putih.
+        input.setHintTextColor(MUTED);
+        input.setBackgroundColor(CARD2);
         int pad = dp(16);
         input.setPadding(pad, pad, pad, pad);
-        new AlertDialog.Builder(this)
+        AlertDialog dlg = new AlertDialog.Builder(this)
                 .setTitle("Ubah Nama Profil")
                 .setView(input)
                 .setPositiveButton("Simpan",
@@ -1644,6 +1934,7 @@ public class MainActivity extends Activity {
                         })
                 .setNegativeButton("Batal", null)
                 .show();
+                themeDialog(dlg);
     }
 
     /**
@@ -1661,7 +1952,7 @@ public class MainActivity extends Activity {
             return;
         }
         final String delName = getProfileName(deletedId);
-        new AlertDialog.Builder(this)
+        AlertDialog dlg = new AlertDialog.Builder(this)
                 .setTitle("Hapus Akun")
                 .setMessage("Hapus " + delName + "? Cookie, status "
                         + "login, timer login, riwayat, dan URL terakhir profil "
@@ -1678,6 +1969,7 @@ public class MainActivity extends Activity {
                 })
                 .setNegativeButton("Batal", null)
                 .show();
+                themeDialog(dlg);
     }
 
     /** Geser profil i+1..total ke i, hapus slot terakhir, kurangi jumlah.

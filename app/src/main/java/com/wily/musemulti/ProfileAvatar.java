@@ -229,6 +229,40 @@ public final class ProfileAvatar {
     }
 
     /**
+     * v2.1: ubah piksel hampir-putih (latar ikon situs, mis. favicon
+     * berlatar putih) menjadi transparan — supaya tanda "M" biru duduk
+     * langsung di atas kotak bertema (bukan kotak putih di tengah mode
+     * gelap). Ambang: R,G,B semua >= 240 (tepi anti-alias yang agak
+     * kebiruan tetap dipertahankan). Mengembalikan bitmap BARU ARGB_8888
+     * (input tidak diubah); bila gagal, kembalikan input apa adanya
+     * (kotak putih seperti sebelumnya — aman, bukan crash). Dipakai saat
+     * MENAMPILKAN ikon (file asli tetap tersimpan utuh).
+     */
+    public static Bitmap whiteToTransparent(Bitmap src) {
+        if (src == null || src.isRecycled()) return src;
+        try {
+            Bitmap out = src.copy(Bitmap.Config.ARGB_8888, true);
+            if (out == null) return src;
+            int w = out.getWidth(), h = out.getHeight();
+            int[] px = new int[w * h];
+            out.getPixels(px, 0, w, 0, 0, w, h);
+            for (int i = 0; i < px.length; i++) {
+                int p = px[i];
+                int r = (p >> 16) & 0xFF;
+                int g = (p >> 8) & 0xFF;
+                int b = p & 0xFF;
+                if (r >= 240 && g >= 240 && b >= 240) px[i] = 0x00000000;
+            }
+            out.setPixels(px, 0, w, 0, 0, w, h);
+            return out;
+        } catch (OutOfMemoryError e) {
+            return src;
+        } catch (Exception e) {
+            return src;
+        }
+    }
+
+    /**
      * Geser file avatar saat profil dihapus (dipanggil shiftProfilesDown):
      * file avatar_<i+1>.png pindah ke avatar_<i>.png untuk i dari
      * deletedId s.d. total-1, lalu file slot terakhir dihapus. Bila sumber

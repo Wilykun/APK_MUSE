@@ -124,6 +124,24 @@ import java.util.Map;
  * header MainActivity) + TOKEN GRATIS per profil (TOKEN_JS: progress
  * bar / teks token + % di halaman yang sedang dimuat, "—" bila tidak
  * ketemu, TIDAK PERNAH angka palsu, TIDAK baca isi chat).
+ * v2.1 (BUKTI HP Wily, video 4 Des 2026 ~06:09 WIB, v2.0): mode gelap
+ * web MASIH GAGAL — halaman gelap hanya 1 frame (sisa filter MALAM yang
+ * telat), selebihnya putih di MALAM maupun SYSTEM-gelap; Token Gratis
+ * TIDAK terdeteksi. Perbaikan: (1) Activity MELAPORKAN night mode
+ * sungguhan ke WebView (attachBaseContext membungkus config uiMode
+ * night YES/NO; ganti tema yang mengubah nilai gelap -> recreate(),
+ * URL + posisi halaman dipulihkan via onSaveInstanceState); (2) injeksi
+ * CSS jadi pengaman BERLAPIS yang MENETAP — state-check (DARK_STATE_JS)
+ * + guard periodik 1 detik (darkGuardRunnable) + guard terang, SEMUA
+ * diserialisasi lewat webThemeSeq, TANPA reload otomatis; (3) TOKEN_JS
+ * diperluas (credit/kuota/quota/free/gratis/premium/plan/paket + teks di
+ * sekitar menu avatar/akun + pengaman harga Rp/IDR/$) + pindai periodik
+ * 5 detik selama browser terbuka dan login; (4) BUG SESI BOCOR — onCreate
+ * sekarang clearWebViewData dulu (tunggu callback) baru restore cookie
+ * profil target lalu load (sebelumnya langsung restore -> WebView baru
+ * mewarisi cookie profil lain lewat CookieManager singleton, sehingga
+ * "Akun Muse 2" kosong malah login sebagai Muse 1 dan Total Cookie
+ * jadi dobel 30); (5) dialog "Pindah profil" ikut tema aplikasi.
  */
 public class BrowserActivity extends Activity {
 
@@ -257,19 +275,23 @@ public class BrowserActivity extends Activity {
     //    memasang ulang style/filter bila SPA menghapusnya.
     //  - LIGHT_MODE_JS: hapus style + filter + colorScheme light +
     //    putuskan observer.
-    //  - DARK_VERIFY_JS: baca-balik — '1' bila style ada ATAU computed
-    //    filter mengandung 'invert'; '0' bila keduanya gagal.
-    //  - applyWebTheme(): injeksi + verifikasi 0,8/2,5 detik; bila
-    //    verifikasi gagal juga, RELOAD SEKALI per URL (native darkening
-    //    hanya berlaku sejak awal load). SIANG: hapus gelap + reload
-    //    sekali bila halaman ini pernah di-reload demi darkening.
-    //  - cycleTheme() TIDAK LAGI recreate() (menghancurkan WebView +
-    //    memuat ulang halaman) — palet aplikasi diterapkan di tempat,
-    //    tema web diterapkan ke halaman yang SEDANG dimuat.
+    //  - DARK_STATE_JS (v2.1, menggantikan DARK_VERIFY_JS): '2' bila
+    //    filter invert kita terpasang, '1' bila prefers-color-scheme:
+    //    dark (native darkening / tema gelap situs), '0' bila tidak ada
+    //    gelap yang terlihat.
+    //  - applyWebTheme() (v2.1): state-check dulu — injeksi CSS HANYA
+    //    bila state '0' (jangan menumpuk invert di atas native
+    //    darkening); guard periodik 1 detik menjaga gelap tetap
+    //    menempel; SEMUA diserialisasi lewat webThemeSeq; TIDAK ADA
+    //    lagi reload otomatis.
+    //  - cycleTheme() (v2.1): recreate() HANYA bila nilai gelap berubah
+    //    (config night baru harus berlaku di WebView); bila tidak
+    //    berubah, palet diterapkan di tempat + tema web ke halaman
+    //    yang SEDANG dimuat.
     //  Bila semua cara gagal di HP Wily, halaman tetap seperti bawaan
     //  situs — tidak crash, tidak ada error. (Penanda untuk tes Node:
     //  DARK_MODE_JS_BEGIN/END, LIGHT_MODE_JS_BEGIN/END,
-    //  DARK_VERIFY_JS_BEGIN/END)
+    //  DARK_STATE_JS_BEGIN/END)
     private static final String DARK_MODE_JS =
             // DARK_MODE_JS_BEGIN
             "(function(){"
@@ -306,12 +328,20 @@ public class BrowserActivity extends Activity {
             + "try{var m=document.querySelector('meta[name=\"color-scheme\"]');if(m)m.setAttribute('content','light');}catch(e){}"
             + "return 'ok';})()";
             // LIGHT_MODE_JS_END
-    private static final String DARK_VERIFY_JS =
-            // DARK_VERIFY_JS_BEGIN
-            "(function(){var s=document.getElementById('muse-multi-dark');var f='';"
-            + "try{f=window.getComputedStyle(document.documentElement).filter||'';}catch(e){}"
-            + "return (s||f.indexOf('invert')>=0)?'1':'0';})()";
-            // DARK_VERIFY_JS_END
+    // v2.1: STATE GELAP — '2' bila filter invert CSS kita terpasang,
+    // '1' bila prefers-color-scheme: dark (native darkening aktif /
+    // tema gelap bawaan situs), '0' bila tidak ada gelap yang terlihat.
+    // Dipakai guard periodik + applyWebTheme supaya CSS invert HANYA
+    // diinjeksikan bila gelap belum terlihat (jangan menumpuk invert di
+    // atas native darkening). (Penanda tes Node: DARK_STATE_JS_BEGIN/END)
+    private static final String DARK_STATE_JS =
+            // DARK_STATE_JS_BEGIN
+            "(function(){try{"
+            + "var f='';try{f=window.getComputedStyle(document.documentElement).filter||'';}catch(e){}"
+            + "if(f.indexOf('invert')>=0)return '2';"
+            + "try{if(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches)return '1';}catch(e){}"
+            + "return '0';}catch(e){return '0';}})()";
+            // DARK_STATE_JS_END
     // v2.0: TOKEN GRATIS — deteksi pemakaian token paket gratis dari
     // indikator di halaman yang SEDANG dimuat (TIDAK navigasi ke halaman
     // settings, TIDAK baca isi chat/pesan). Mengembalikan "COUNT|PCT"
@@ -320,25 +350,37 @@ public class BrowserActivity extends Activity {
     //    aria-valuenow/max — arah dibaca dari label/teks sekitar
     //    ("tersisa"/"remaining"/"left" = % sisa; "terpakai"/"used" =
     //    100 - %; tanpa kata arah = dianggap % terpakai).
-    //  - Teks: elemen pendek (<160 karakter) yang mengandung kata
-    //    "token" + angka (dengan suffix K/M/B/ribu/juta/miliar) atau
-    //    "%" — mis. "1,250,000 token tersisa", "1.5M tokens left",
-    //    "sisa token: 850K", "75% token tersisa". Elemen di dalam wadah
-    //    chat/pesan (class message/chat/bubble/conversation) DILEWATI
-    //    supaya teks chat yang kebetulan menyebut "token" tidak ikut
-    //    terhitung. Bila beberapa elemen cocok, yang teksnya PALING
-    //    PENDEK yang dipakai (paling spesifik).
+    //  - Kata kunci (v2.1, diperluas — penyebab v2.0 tidak terdeteksi:
+    //    indikator hampir pasti TIDAK ADA di halaman chat, kemungkinan di
+    //    balik menu avatar/akun situs atau memakai kata lain): hitungan =
+    //    token/credit/credits/kuota/quota + angka (suffix K/M/B/ribu/juta/
+    //    miliar); % = angka + "%" bila teks mengandung kata hitungan, kata
+    //    arah (tersisa/remaining/terpakai/used), atau berada di dekat
+    //    tombol/menu avatar/profil/akun (class/id/aria-label/title
+    //    avatar/profile/profil/account/akun/settings/pengaturan/usage),
+    //    atau mengandung kata konteks + kata arah (mis. "Free plan —
+    //    75% remaining"). Kata konteks tambahan: free/gratis/premium/
+    //    plan/paket/sisa.
+    //    Elemen harga (Rp/IDR/$ + angka) DILEWATI (bukan token).
+    //  - Teks: elemen pendek (<160 karakter) — mis. "1,250,000 token
+    //    tersisa", "1.5M tokens left", "sisa token: 850K", "75% token
+    //    tersisa", "850K credit left". Elemen di dalam wadah chat/pesan
+    //    (class message/chat/bubble/conversation) DILEWATI supaya teks
+    //    chat yang kebetulan menyebut "token" tidak ikut terhitung. Bila
+    //    beberapa elemen cocok, yang teksnya PALING PENDEK yang dipakai.
     //  - % tanpa kata arah dianggap % TERSISA (kecuali ada kata
     //    terpakai/used di teks yang sama -> 100 - %).
-    //  - Bila tidak ada yang ketemu -> "|": kartu STATISTIK tampil "—"
-    //    (TIDAK PERNAH angka palsu). (Penanda tes Node: TOKEN_JS_BEGIN/END)
+    //  - Bila tidak ada yang ketemu -> "|": kartu tampil "—" (TIDAK
+    //    PERNAH angka palsu). (Penanda tes Node: TOKEN_JS_BEGIN/END)
     private static final String TOKEN_JS =
             // TOKEN_JS_BEGIN
             "(function(){"
             + "function low(s){return (s||'').toLowerCase();}"
             + "function hasAny(t,ws){for(var i=0;i<ws.length;i++){if(t.indexOf(ws[i])>=0)return true;}return false;}"
-            + "var REM=['tersisa','sisa','remaining','left','remains','available','tersedia','balance'];"
-            + "var USED=['terpakai','digunakan','used','usage','consumed','dipakai'];"
+            + "var REM=['tersisa','sisa','remaining','left','remains','available','tersedia','balance','free','gratis'];"
+            + "var USED=['terpakai','digunakan','used','usage','consumed','dipakai','pemakaian'];"
+            + "var KEYNUM=['token','credit','credits','kuota','quota'];"
+            + "var KEYANY=['token','credit','credits','kuota','quota','free','gratis','premium','plan','paket','sisa','remaining','used','terpakai','usage','pemakaian'];"
             + "function parseNum(raw){"
             + "var s=(raw||'').toLowerCase().replace(/\\s+/g,'');if(!s)return -1;"
             + "var mult=1;"
@@ -359,9 +401,9 @@ public class BrowserActivity extends Activity {
             + "var max=parseFloat(b.getAttribute('aria-valuemax')||b.getAttribute('max')||'');"
             + "if(isNaN(now)||isNaN(max)||max<=0)continue;"
             + "var p=now/max*100;if(p<0||p>100)continue;"
-            + "var ctx=low((b.getAttribute('aria-label')||'')+' '+(b.getAttribute('aria-valuetext')||''));"
+            + "var ctx=low((b.getAttribute('aria-label')||'')+' '+(b.getAttribute('aria-valuetext')||'')+' '+(b.getAttribute('title')||''));"
             + "var par=b.parentElement;if(par)ctx+=' '+low(par.textContent||'').substring(0,200);"
-            + "if(!hasAny(ctx,['token']))continue;"
+            + "if(!hasAny(ctx,KEYANY))continue;"
             + "if(hasAny(ctx,REM))pct=Math.round(p);"
             + "else pct=Math.round(100-p);"
             + "break;}"
@@ -370,17 +412,22 @@ public class BrowserActivity extends Activity {
             + "for(var ei=0;ei<els.length;ei++){var el=els[ei];var tag=(el.tagName||'').toLowerCase();"
             + "if(tag==='script'||tag==='style'||tag==='noscript')continue;"
             + "var t=el.textContent||'';if(t.length<3||t.length>160)continue;"
-            + "var lt=low(t);if(lt.indexOf('token')<0)continue;"
+            + "var lt=low(t);"
+            + "if(/\\b(rp|idr|\\$)\\s*[\\d.,]+/i.test(t))continue;"
             + "var skip=false;var p2=el;for(var up=0;up<3&&p2;up++){var cl=low(typeof p2.className==='string'?p2.className:'');"
             + "if(cl.indexOf('message')>=0||cl.indexOf('chat')>=0||cl.indexOf('bubble')>=0||cl.indexOf('conversation')>=0){skip=true;break;}p2=p2.parentElement;}"
             + "if(skip)continue;"
-            + "var pm=/([\\d.,]+)\\s*(k|m|b|ribu|juta|miliar|milyar)?\\s*token/i.exec(t);"
-            + "var pm2=/token\\w*\\b.{0,20}?([\\d.,]+)\\s*(k|m|b|ribu|juta|miliar|milyar)?(?![\\d.,])(?!\\s*%)/i.exec(t);"
-            + "var cand=pm?pm[1]+(pm[2]||''):'';if(!cand&&pm2)cand=pm2[1]+(pm2[2]||'');"
+            + "var nearAcct=false;var p3=el;for(var up2=0;up2<3&&p3;up2++){"
+            + "var cl2=low((typeof p3.className==='string'?p3.className:'')+' '+(p3.id||'')+' '+(p3.getAttribute?p3.getAttribute('aria-label')||'':'')+' '+(p3.getAttribute?p3.getAttribute('title')||'':''));"
+            + "if(cl2.indexOf('avatar')>=0||cl2.indexOf('profile')>=0||cl2.indexOf('profil')>=0||cl2.indexOf('account')>=0||cl2.indexOf('akun')>=0||cl2.indexOf('settings')>=0||cl2.indexOf('pengaturan')>=0||cl2.indexOf('usage')>=0||cl2.indexOf('pemakaian')>=0){nearAcct=true;break;}p3=p3.parentElement;}"
+            + "if(!hasAny(lt,KEYNUM)&&!(nearAcct&&hasAny(lt,KEYANY))&&!(hasAny(lt,KEYANY)&&(hasAny(lt,REM)||hasAny(lt,USED))))continue;"
+            + "var pm=/([\\d.,]+)\\s*(k|m|b|ribu|juta|miliar|milyar)?\\s*(token|credit|credits|kuota|quota)/i.exec(t);"
+            + "var pm2=/(token|credit|credits|kuota|quota)\\w*\\b.{0,20}?([\\d.,]+)\\s*(k|m|b|ribu|juta|miliar|milyar)?(?![\\d.,])(?!\\s*%)/i.exec(t);"
+            + "var cand=pm?pm[1]+(pm[2]||''):'';if(!cand&&pm2)cand=pm2[2]+(pm2[3]||'');"
             + "if(cand){var n2=parseNum(cand);if(n2>0&&(!bestCountTxt||t.length<bestCountTxt.length)){bestCountTxt=t;count=n2;}}"
             + "var pc=/(\\d+(?:[.,]\\d+)?)\\s*%/.exec(t);"
             + "if(pc){var pv=parseFloat(pc[1].replace(',','.'));"
-            + "if(!isNaN(pv)&&pv>=0&&pv<=100&&(!bestPctTxt||t.length<bestPctTxt.length)){bestPctTxt=t;"
+            + "if(!isNaN(pv)&&pv>=0&&pv<=100&&(hasAny(lt,KEYNUM)||hasAny(lt,REM)||hasAny(lt,USED)||nearAcct)&&(!bestPctTxt||t.length<bestPctTxt.length)){bestPctTxt=t;"
             + "if(hasAny(lt,USED))pct=Math.round(100-pv);else pct=Math.round(pv);}}}"
             + "return (count>=0?String(count):'')+'|'+(pct>=0?String(pct):'');"
             + "})()";
@@ -434,42 +481,87 @@ public class BrowserActivity extends Activity {
         }
     };
     private boolean switching = false;
-    // v2.0: verifikasi mode gelap + reload sekali bila perlu.
-    // darkReloadedThisLoad + darkReloadedUrl: reload hanya SEKALI per
-    // URL (onPageStarted mereset flag bila URL berganti, supaya tidak
-    // reload berulang-ulang). nativeDarkApplied: halaman ini dimuat
-    // dengan native darkening aktif (butuh reload juga untuk mematikannya).
-    private android.os.Handler darkVerifyHandler = new android.os.Handler();
-    private boolean darkReloadedThisLoad = false;
-    private String darkReloadedUrl = "";
-    private boolean nativeDarkApplied = false;
-    private final Runnable darkVerifyRunnable = new Runnable() {
+    // v2.1: GUARD MODE GELAP + SERIALISASI TEMA — ganti total pendekatan
+    // v2.0 (bukti video HP Wily 4 Des 2026 ~06:09 WIB): filter invert
+    // v2.0 BISA bekerja (satu frame gelap) tapi TIDAK MENETAP — kalah
+    // race dengan LIGHT_MODE_JS + siklus verify-reload; native darkening
+    // TIDAK PERNAH aktif karena Activity tidak melaporkan uiMode night
+    // (hanya ganti warna manual). Perbaikan:
+    //  - attachBaseContext membungkus context dengan uiMode night
+    //    sungguhan (MainActivity.wrapNightContext) — WebView yang dibuat
+    //    di onCreate langsung melihat night mode, jadi native darkening
+    //    (setAlgorithmicDarkeningAllowed API 33+ / setForceDark 29-32)
+    //    berlaku sejak awal load. Ganti tema yang mengubah nilai gelap
+    //    -> recreate() supaya context baru berlaku (state WebView
+    //    dipulihkan via onSaveInstanceState).
+    //  - DARK_STATE_JS: '2' bila filter invert terpasang (CSS kita),
+    //    '1' bila prefers-color-scheme: dark (native darkening / tema
+    //    gelap situs), '0' bila tidak ada gelap yang terlihat. CSS
+    //    invert HANYA diinjeksikan bila state '0' — jangan pernah
+    //    menumpuk invert di atas native darkening (hasilnya jadi terang
+    //    lagi / warna aneh).
+    //  - Guard periodik 1 detik selama mode gelap: cek state, injeksikan
+    //    ulang bila hilang (mengalahkan SPA yang menghapus style dan
+    //    race LIGHT/DARK). Verifikasi memakai computed filter /
+    //    prefers-color-scheme, BUKAN cuma keberadaan elemen <style>.
+    //  - SERIALISASI: webThemeSeq naik tiap applyWebTheme(); semua
+    //    runnable guard menangkap seq saat dijadwalkan dan batal bila
+    //    seq sudah berubah (tema diganti) — JS gelap yang telat TIDAK
+    //    BOLEH menimpa mode terang yang baru, dan sebaliknya.
+    //    TIDAK ADA lagi reload otomatis (penyebab race v2.0).
+    private android.os.Handler darkGuardHandler = new android.os.Handler();
+    private android.os.Handler lightGuardHandler = new android.os.Handler();
+    private int webThemeSeq = 0;
+    private final Runnable darkGuardRunnable = new Runnable() {
         @Override public void run() {
             if (webView == null || isFinishing() || isDestroyed()) return;
+            final int seq = webThemeSeq;
             if (!isDarkTheme()) return;
             String url = webView.getUrl();
             if (url == null || !(url.startsWith("http://")
                     || url.startsWith("https://"))) return;
-            webView.evaluateJavascript(DARK_VERIFY_JS, new ValueCallback<String>() {
+            if (pageLoadFailed) return;
+            webView.evaluateJavascript(DARK_STATE_JS, new ValueCallback<String>() {
                 @Override public void onReceiveValue(String value) {
-                    if (isFinishing() || isDestroyed() || webView == null) return;
+                    if (webView == null || isFinishing() || isDestroyed()) return;
+                    if (seq != webThemeSeq) return;
                     if (!isDarkTheme()) return;
-                    boolean ok = value != null
-                            && value.replace("\"", "").trim().equals("1");
-                    if (ok) return;
-                    // Verifikasi gagal: style tidak terpasang / filter
-                    // tidak berpengaruh (kemungkinan CSP situs memblokir
-                    // <style> inline + setForceDark diabaikan di API 33+).
-                    // Satu-satunya jalan yang tersisa: reload sekali supaya
-                    // native darkening (forceDark/algorithmic) diterapkan
-                    // sejak awal load. Hanya sekali per URL.
-                    if (darkReloadedThisLoad) return;
-                    String cur = webView.getUrl();
-                    if (cur == null) return;
-                    darkReloadedThisLoad = true;
-                    darkReloadedUrl = cur;
-                    nativeDarkApplied = true;
-                    webView.reload();
+                    String v = value == null ? "" : value.replace("\"", "").trim();
+                    if ("0".equals(v)) {
+                        try { webView.evaluateJavascript(DARK_MODE_JS, null); }
+                        catch (Exception ignored) {}
+                    }
+                }
+            });
+            // Jadwalkan ulang hanya bila tema masih gelap dan seq belum
+            // berubah — kalau tema sudah diganti, guard berhenti sendiri.
+            if (isDarkTheme() && webThemeSeq == seq) {
+                darkGuardHandler.postDelayed(this, 1000);
+            }
+        }
+    };
+    private final Runnable lightGuardRunnable = new Runnable() {
+        @Override public void run() {
+            if (webView == null || isFinishing() || isDestroyed()) return;
+            final int seq = webThemeSeq;
+            if (isDarkTheme()) return;
+            String url = webView.getUrl();
+            if (url == null || !(url.startsWith("http://")
+                    || url.startsWith("https://"))) return;
+            webView.evaluateJavascript(DARK_STATE_JS, new ValueCallback<String>() {
+                @Override public void onReceiveValue(String value) {
+                    if (webView == null || isFinishing() || isDestroyed()) return;
+                    if (seq != webThemeSeq) return;
+                    if (isDarkTheme()) return;
+                    String v = value == null ? "" : value.replace("\"", "").trim();
+                    // Filter invert kita masih menempel (injeksi gelap
+                    // yang telat) -> bersihkan lagi. State '1' (native/
+                    // tema situs) dibiarkan — LIGHT_MODE_JS hanya
+                    // menghapus filter/observer kita.
+                    if ("2".equals(v)) {
+                        try { webView.evaluateJavascript(LIGHT_MODE_JS, null); }
+                        catch (Exception ignored) {}
+                    }
                 }
             });
         }
@@ -489,6 +581,34 @@ public class BrowserActivity extends Activity {
             fetchTokenUsage();
         }
     };
+    // v2.1: PINDAI TOKEN PERIODIK tiap 5 detik selama browser terbuka
+    // dan sudah login (bukan cuma saat load) — indikator pemakaian
+    // hampir pasti TIDAK ADA di halaman chat, kemungkinan muncul saat
+    // Wily membuka menu avatar/akun situs; pindaian berikutnya
+    // menangkapnya. Satu evaluateJavascript kecil per siklus; berhenti
+    // saat browser dijeda/ditutup atau login jadi tidak terkonfirmasi.
+    private android.os.Handler tokenPeriodicHandler = new android.os.Handler();
+    private final Runnable tokenPeriodicRunnable = new Runnable() {
+        @Override public void run() {
+            if (webView == null || isFinishing() || isDestroyed()) return;
+            if (pageLoadFailed) return;
+            if (LoginStatus.isProfileLoggedIn(
+                    prefs(profileId).getString(MainActivity.KEY_COOKIES, ""),
+                    prefs(profileId).getBoolean(MainActivity.KEY_LOGIN_CONFIRMED, false))) {
+                fetchTokenUsage();
+                tokenPeriodicHandler.postDelayed(tokenPeriodicRunnable, 5000);
+            }
+        }
+    };
+
+    private void startTokenPeriodicScan() {
+        tokenPeriodicHandler.removeCallbacks(tokenPeriodicRunnable);
+        tokenPeriodicHandler.postDelayed(tokenPeriodicRunnable, 5000);
+    }
+
+    private void stopTokenPeriodicScan() {
+        tokenPeriodicHandler.removeCallbacks(tokenPeriodicRunnable);
+    }
     // v2.0: unduhan ikon situs sedang berjalan (cegah fetch ganda).
     private boolean iconFetching = false;
     // v2.0: referensi chrome aplikasi untuk ganti tema DI TEMPAT
@@ -502,6 +622,20 @@ public class BrowserActivity extends Activity {
     private GradientDrawable menuBtnBgDrawable;
     private GradientDrawable bottomAvBgDrawable;
     private GradientDrawable menuBgDrawable;
+
+    /**
+     * v2.1: laporkan uiMode night SUNGGUHAN ke WebView — bungkus base
+     * context dengan Configuration uiMode sesuai tema yang diputuskan
+     * (MainActivity.wrapNightContext: MALAM -> NIGHT_YES, SIANG ->
+     * NIGHT_NO, SYSTEM -> ikut perangkat). Tanpa ini, native darkening
+     * (setAlgorithmicDarkeningAllowed API 33+) TIDAK PERNAH aktif karena
+     * Activity hanya mengganti warna manual. WebView dibuat di onCreate
+     * sesudah wrap ini, jadi native darkening berlaku sejak awal load.
+     */
+    @Override
+    protected void attachBaseContext(android.content.Context newBase) {
+        super.attachBaseContext(MainActivity.wrapNightContext(newBase));
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -756,15 +890,39 @@ public class BrowserActivity extends Activity {
         setupWebView();
         applyMode();
         updateToolbar();
-        // Pulihkan cookie profil ini, lalu buka URL terakhirnya.
-        // v1.7: lewat loadCurrentProfileUrl() — koneksi diperiksa dulu,
-        // kalau offline langsung tampil error rapi (bukan error mentah).
-        restoreCookies(profileId, new Runnable() {
-            @Override
-            public void run() {
-                loadCurrentProfileUrl();
-            }
-        });
+        // v2.1: BUG SESI BOCOR (bukti HP Wily 4 Des 2026 ~06:18 WIB):
+        // CookieManager adalah SINGLETON se-proses — WebView baru di
+        // Activity baru MEWARISI cookie profil sebelumnya bila tidak
+        // dibersihkan dulu. Dulu onCreate langsung restoreCookies ->
+        // load, sehingga buka "Akun Muse 2" (kosong) malah langsung
+        // login sebagai Muse 1, lalu saveCookies menyimpan sesi bocor
+        // itu ke Muse 2 (Total Cookie jadi dobel 15+15=30). Urutan
+        // sekarang HARUS: clear (tunggu callback) -> restore (target)
+        // -> load — persis seperti switchProfile(). Jangan load URL apa
+        // pun sebelum clear selesai.
+        // Pengecualian: recreate (mis. ganti tema) — CookieManager
+        // sudah berisi cookie profil ini; pulihkan cookie tersimpan
+        // dulu, lalu pulihkan state WebView (URL + riwayat + scroll).
+        final Bundle savedState = savedInstanceState;
+        if (savedState != null) {
+            restoreCookies(profileId, new Runnable() {
+                @Override public void run() {
+                    if (!restoreWebViewState(savedState)) {
+                        loadCurrentProfileUrl();
+                    }
+                }
+            });
+        } else {
+            clearWebViewData(new Runnable() {
+                @Override public void run() {
+                    restoreCookies(profileId, new Runnable() {
+                        @Override public void run() {
+                            loadCurrentProfileUrl();
+                        }
+                    });
+                }
+            });
+        }
     }
 
     // ---------- Tema MALAM/SIANG/SYSTEM (v1.5) ----------
@@ -775,12 +933,8 @@ public class BrowserActivity extends Activity {
     }
 
     private boolean isDarkTheme() {
-        String m = themeMode();
-        if ("dark".equals(m)) return true;
-        if ("light".equals(m)) return false;
-        int night = getResources().getConfiguration().uiMode
-                & Configuration.UI_MODE_NIGHT_MASK;
-        return night == Configuration.UI_MODE_NIGHT_YES;
+        return ProfileStats.resolveDark(themeMode(),
+                MainActivity.isSystemDark(this));
     }
 
     private void resolveTheme() {
@@ -820,10 +974,23 @@ public class BrowserActivity extends Activity {
         String cur = themeMode();
         String next = "system".equals(cur) ? "dark"
                 : "dark".equals(cur) ? "light" : "system";
+        boolean wasDark = isDarkTheme();
         getSharedPreferences(MainActivity.PREF_SETTINGS, MODE_PRIVATE)
                 .edit().putString(MainActivity.KEY_THEME, next).apply();
-        applyAppThemeInPlace();
-        applyWebTheme();
+        boolean nowDark = isDarkTheme();
+        if (wasDark != nowDark) {
+            // v2.1: nilai gelap berubah -> Activity HARUS recreate supaya
+            // attachBaseContext membungkus config night baru dan WebView
+            // membaca uiMode night yang benar (native darkening hanya
+            // berlaku bila context melaporkan night). Login aman (cookie
+            // disimpan dulu); URL + posisi halaman dipulihkan lewat
+            // onSaveInstanceState/restoreWebViewState.
+            saveCookies(profileId);
+            recreate();
+        } else {
+            applyAppThemeInPlace();
+            applyWebTheme();
+        }
     }
 
     /** v2.0: terapkan palet tema baru ke SEMUA elemen chrome aplikasi
@@ -879,60 +1046,80 @@ public class BrowserActivity extends Activity {
     }
 
     /**
-     * v2.0: TERAPKAN TEMA KE HALAMAN WEB yang sedang dimuat (dipanggil
-     * tiap onPageFinished + tiap ganti tema di browser). MALAM:
+     * v2.1: TERAPKAN TEMA KE HALAMAN WEB yang sedang dimuat (dipanggil
+     * tiap onPageFinished + tiap ganti tema di browser + onResume).
+     * SERIALISASI: webThemeSeq naik tiap panggilan; semua guard lama
+     * dibatalkan dulu — JS gelap yang telat TIDAK BOLEH menimpa mode
+     * terang yang baru (dan sebaliknya). MALAM:
      *  1. Native darkening (setForceDark API 29-32 / algorithmic
-     *     darkening API 33+) diaktifkan di WebSettings.
-     *  2. Injeksi DARK_MODE_JS: colorScheme dark + meta color-scheme +
-     *     filter invert inline (fallback bila <style> diblokir CSP) +
-     *     <style id="muse-multi-dark"> + MutationObserver yang memasang
-     *     ulang bila SPA menghapusnya.
-     *  3. VERIFIKASI baca-balik (DARK_VERIFY_JS) 0,8 + 2,5 detik:
-     *     bila style/filter tidak terpasang juga, reload SEKALI per URL
-     *     (native darkening hanya berlaku sejak awal load).
-     * SIANG: hapus style + filter + colorScheme light; bila halaman ini
-     * pernah di-reload demi darkening native, reload sekali supaya
-     * forceDark yang menempel hilang.
-     * Tidak pernah crash / menampilkan error ke pengguna bila gelap
-     * tidak berpengaruh — halaman tetap seperti bawaan situs.
+     *     darkening API 33+) — berlaku karena Activity melaporkan
+     *     uiMode night sungguhan via attachBaseContext (v2.1).
+     *  2. Cek state gelap (DARK_STATE_JS): bila '1' (native aktif) atau
+     *     '2' (filter sudah terpasang) -> JANGAN injeksikan apa-apa.
+     *     Bila '0' -> injeksikan DARK_MODE_JS sebagai fallback (jangan
+     *     menumpuk invert di atas native darkening).
+     *  3. Guard periodik 1 detik (darkGuardRunnable) menjaga gelap
+     *     tetap menempel selama mode gelap.
+     * SIANG: hapus filter/observer + guard terang 0,5/1,5 dtk yang
+     * membersihkan filter gelap yang telat masuk. TIDAK ADA lagi reload
+     * otomatis (penyebab race v2.0).
      */
     private void applyWebTheme() {
         if (webView == null) return;
+        webThemeSeq++;
+        final int seq = webThemeSeq;
+        cancelDarkGuards();
         boolean dark = isDarkTheme();
         applyNativeDarkSetting(dark);
         if (dark) {
-            try {
-                webView.evaluateJavascript(DARK_MODE_JS, null);
-            } catch (Exception ignored) {
-            }
-            scheduleDarkVerify();
+            checkDarkStateAndFix(seq);
+            darkGuardHandler.postDelayed(darkGuardRunnable, 1000);
         } else {
             try {
                 webView.evaluateJavascript(LIGHT_MODE_JS, null);
             } catch (Exception ignored) {
             }
-            darkVerifyHandler.removeCallbacks(darkVerifyRunnable);
-            if (nativeDarkApplied) {
-                nativeDarkApplied = false;
-                darkReloadedThisLoad = false;
-                darkReloadedUrl = "";
-                webView.reload();
-            }
+            lightGuardHandler.postDelayed(lightGuardRunnable, 500);
+            lightGuardHandler.postDelayed(lightGuardRunnable, 1500);
         }
     }
 
-    private void scheduleDarkVerify() {
-        darkVerifyHandler.removeCallbacks(darkVerifyRunnable);
-        darkVerifyHandler.postDelayed(darkVerifyRunnable, 800);
-        darkVerifyHandler.postDelayed(darkVerifyRunnable, 2500);
+    /** Batalkan semua guard gelap/terang yang tertunda (dipanggil tiap
+     *  applyWebTheme, onPageStarted, onPause, onDestroy). */
+    private void cancelDarkGuards() {
+        darkGuardHandler.removeCallbacks(darkGuardRunnable);
+        lightGuardHandler.removeCallbacks(lightGuardRunnable);
+    }
+
+    /** Cek state gelap saat ini; bila '0' (tidak ada gelap yang terlihat)
+     *  injeksikan DARK_MODE_JS sebagai fallback. Callback batal bila
+     *  seq sudah berubah (tema diganti sesudah penjadwalan) atau tema
+     *  sudah tidak gelap lagi. */
+    private void checkDarkStateAndFix(final int seq) {
+        if (webView == null) return;
+        try {
+            webView.evaluateJavascript(DARK_STATE_JS, new ValueCallback<String>() {
+                @Override public void onReceiveValue(String value) {
+                    if (webView == null || isFinishing() || isDestroyed()) return;
+                    if (seq != webThemeSeq) return;
+                    if (!isDarkTheme()) return;
+                    String v = value == null ? "" : value.replace("\"", "").trim();
+                    if ("0".equals(v)) {
+                        try { webView.evaluateJavascript(DARK_MODE_JS, null); }
+                        catch (Exception ignored) {}
+                    }
+                }
+            });
+        } catch (Exception ignored) {
+        }
     }
 
     /** Native darkening WebView sesuai API perangkat. API 29-32:
      *  setForceDark (deprecated tapi masih jalan); API 33+:
      *  setAlgorithmicDarkeningAllowed (setForceDark diabaikan di
-     *  Android 13+ — ini kemungkinan besar penyebab v1.9 gagal di HP
-     *  Wily). Berlaku sejak AWAL load halaman — ganti di tengah halaman
-     *  butuh reload (ditangani applyWebTheme + darkVerifyRunnable). */
+     *  Android 13+). Berlaku sejak AWAL load halaman — ganti di tengah
+     *  halaman ditangani v2.1 dengan recreate() (config night baru) +
+     *  injeksi CSS sebagai fallback (DARK_MODE_JS + guard periodik). */
     private void applyNativeDarkSetting(boolean dark) {
         if (webView == null) return;
         try {
@@ -1174,14 +1361,11 @@ public class BrowserActivity extends Activity {
                 hideErrorView();
                 // v1.9: batalkan retry avatar halaman sebelumnya.
                 avatarRetryHandler.removeCallbacks(avatarRetryRunnable);
-                // v2.0: batalkan verifikasi gelap + retry token halaman
-                // sebelumnya; navigasi ke URL lain = kesempatan reload
-                // baru bila verifikasi gelap gagal lagi.
-                darkVerifyHandler.removeCallbacks(darkVerifyRunnable);
+                // v2.1: batalkan guard gelap/terang + retry token halaman
+                // sebelumnya (guard dinyalakan lagi oleh applyWebTheme
+                // di onPageFinished; TIDAK ADA lagi reload otomatis).
+                cancelDarkGuards();
                 tokenRetryHandler.removeCallbacks(tokenRetryRunnable);
-                if (url != null && !url.equals(darkReloadedUrl)) {
-                    darkReloadedThisLoad = false;
-                }
                 updateToolbar();
             }
 
@@ -1200,21 +1384,22 @@ public class BrowserActivity extends Activity {
                             .apply();
                     saveCookies(profileId);
                     // v2.0: tema web diterapkan ulang tiap halaman selesai
-                    // dimuat (gelap/terang + verifikasi + reload sekali
-                    // bila perlu).
+                    // dimuat (gelap/terang + guard periodik v2.1).
                     applyWebTheme();
                     // v2.0: ikon situs Muse (diunduh sekali bila belum ada).
                     fetchMuseIcon();
                     checkPageLoginStatus();
                     // v2.0: token gratis — pindai sekali sesudah load bila
                     // sudah login (menurut status tersimpan), + retry 3 dtk
-                    // (indikator pemakaian bisa muncul belakangan di SPA).
+                    // (indikator pemakaian bisa muncul belakangan di SPA),
+                    // + pindai periodik 5 dtk (v2.1) selama browser terbuka.
                     if (LoginStatus.isProfileLoggedIn(
                             prefs(profileId).getString(MainActivity.KEY_COOKIES, ""),
                             prefs(profileId).getBoolean(MainActivity.KEY_LOGIN_CONFIRMED, false))) {
                         fetchTokenUsage();
                         tokenRetryHandler.removeCallbacks(tokenRetryRunnable);
                         tokenRetryHandler.postDelayed(tokenRetryRunnable, 3000);
+                        startTokenPeriodicScan();
                     }
                     // v1.9: avatar bisa lazy-load — pindai ulang 1/3/5
                     // detik sesudah load bila belum ketemu.
@@ -1565,6 +1750,8 @@ public class BrowserActivity extends Activity {
                         // v2.0: token gratis — indikator pemakaian bisa
                         // berubah tiap load, pindai ulang.
                         fetchTokenUsage();
+                        // v2.1: nyalakan lagi pindai periodik 5 detik.
+                        startTokenPeriodicScan();
                     }
                     updateToolbar();
                     return;
@@ -1578,8 +1765,12 @@ public class BrowserActivity extends Activity {
                     fetchAccountAvatar();
                     // v2.0: baru saja login — pindai token gratis.
                     fetchTokenUsage();
+                    // v2.1: nyalakan pindai periodik 5 detik.
+                    startTokenPeriodicScan();
                 } else {
                     e.remove(MainActivity.KEY_LOGIN_SINCE).apply();
+                    // v2.1: logout — hentikan pindai token periodik.
+                    stopTokenPeriodicScan();
                     // v1.8: logout — hapus avatar, kembali ke logo "M".
                     // v1.9: hapus juga flag avatar manual.
                     ProfileAvatar.deleteAvatar(BrowserActivity.this, profileId);
@@ -1597,12 +1788,14 @@ public class BrowserActivity extends Activity {
      * yang SEDANG dimuat (TOKEN_JS: progress bar / teks token + %).
      * Dijalankan tiap halaman selesai dimuat saat sudah login + sekali
      * lagi 3 detik kemudian (indikator bisa muncul belakangan di SPA),
-     * dan tiap kali status berubah jadi login. Hasil disimpan PER PROFIL
-     * (KEY_TOKEN_COUNT / KEY_TOKEN_PCT / KEY_TOKEN_TIME). Bila TIDAK
-     * ketemu apa-apa, data lama TIDAK ditimpa dan kartu STATISTIK
-     * menampilkan "—" (TIDAK PERNAH angka palsu). Hanya teks persentase
-     * yang dibaca — isi chat/pesan TIDAK dibaca (TOKEN_JS melewati
-     * elemen di dalam wadah chat/pesan).
+     * dan tiap kali status berubah jadi login; v2.1: DITAMBAH pindai
+     * periodik tiap 5 detik selama browser terbuka dan sudah login
+     * (indikator bisa muncul saat pengguna membuka menu akun situs).
+     * Hasil disimpan PER PROFIL (KEY_TOKEN_COUNT / KEY_TOKEN_PCT /
+     * KEY_TOKEN_TIME). Bila TIDAK ketemu apa-apa, data lama TIDAK ditimpa
+     * dan kartu menampilkan "—" (TIDAK PERNAH angka palsu). Hanya teks
+     * persentase yang dibaca — isi chat/pesan TIDAK dibaca (TOKEN_JS
+     * melewati elemen di dalam wadah chat/pesan).
      */
     private void fetchTokenUsage() {
         if (webView == null || tokenFetching) return;
@@ -2005,7 +2198,58 @@ public class BrowserActivity extends Activity {
             }
         });
         pickerDialog.show();
+        // v2.1: dialog ikut tema aplikasi (lihat themeDialog) — baris
+        // profil memakai warna TEXT/MUTED aplikasi yang di mode gelap
+        // tidak terbaca di atas dialog putih bawaan.
+        themeDialog(pickerDialog);
         startPickerTimer();
+    }
+
+    /**
+     * v2.1: SAMAKAN DIALOG DENGAN TEMA APLIKASI (sama seperti
+     * MainActivity.themeDialog): latar window = BG aplikasi, semua
+     * TextView (judul + baris profil) = TEXT, tombol = GREEN. Dipanggil
+     * SETELAH dialog.show().
+     */
+    private void themeDialog(AlertDialog d) {
+        if (d == null) return;
+        try {
+            if (d.getWindow() != null) {
+                d.getWindow().setBackgroundDrawable(
+                        new android.graphics.drawable.ColorDrawable(BG));
+            }
+            android.view.View decor = d.getWindow() != null
+                    ? d.getWindow().getDecorView() : null;
+            if (decor != null) recolorDialogText(decor);
+            android.widget.Button pb = d.getButton(AlertDialog.BUTTON_POSITIVE);
+            if (pb != null) pb.setTextColor(GREEN);
+            android.widget.Button nb = d.getButton(AlertDialog.BUTTON_NEGATIVE);
+            if (nb != null) nb.setTextColor(GREEN);
+            android.widget.Button zb = d.getButton(AlertDialog.BUTTON_NEUTRAL);
+            if (zb != null) zb.setTextColor(GREEN);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Traversal view dialog: semua TextView -> TEXT; EditText -> TEXT +
+     *  hint MUTED (tombol diwarnai GREEN sesudah traversal oleh
+     *  themeDialog, karena Button juga turunan TextView). */
+    private void recolorDialogText(android.view.View v) {
+        if (v instanceof android.widget.EditText) {
+            android.widget.EditText et = (android.widget.EditText) v;
+            et.setTextColor(TEXT);
+            et.setHintTextColor(MUTED);
+            return;
+        }
+        if (v instanceof TextView) {
+            ((TextView) v).setTextColor(TEXT);
+        }
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                recolorDialogText(g.getChildAt(i));
+            }
+        }
     }
 
     /** Satu baris dialog: nama + durasi login realtime / belum login +
@@ -2151,19 +2395,27 @@ public class BrowserActivity extends Activity {
     protected void onPause() {
         super.onPause();
         saveCookies(profileId);
+        // v2.1: hentikan guard gelap/terang + pindai token saat dijeda
+        // (hemat baterai; dinyalakan lagi di onResume/applyWebTheme).
+        cancelDarkGuards();
+        tokenPeriodicHandler.removeCallbacks(tokenPeriodicRunnable);
         if (webView != null) webView.onPause();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        // v2.0: SYSTEM berubah saat dijeda -> terapkan di tempat (dulu
-        // recreate() yang menghancurkan WebView + memuat ulang halaman);
-        // tema web ikut diterapkan ulang ke halaman yang sedang dimuat.
+        // v2.1: SYSTEM berubah saat dijeda (perangkat ganti mode gelap)
+        // -> nilai gelap berubah -> recreate supaya config night baru
+        // berlaku di WebView (login aman di cookie; URL dipulihkan).
         if (appliedDark != isDarkTheme()) {
-            applyAppThemeInPlace();
-            applyWebTheme();
+            saveCookies(profileId);
+            recreate();
+            return;
         }
+        // Halaman bisa kehilangan filter gelap saat dijeda — terapkan
+        // ulang tema web (menyalakan lagi guard periodik bila gelap).
+        applyWebTheme();
         if (webView != null) webView.onResume();
     }
 
@@ -2199,14 +2451,39 @@ public class BrowserActivity extends Activity {
         pickerTimerHandler.removeCallbacks(pickerTimerRunnable);
         avatarRetryHandler.removeCallbacks(avatarRetryRunnable);
         retryHandler.removeCallbacks(retryRunnable);
-        // v2.0: batalkan verifikasi gelap + retry token.
-        darkVerifyHandler.removeCallbacks(darkVerifyRunnable);
+        // v2.1: batalkan guard gelap/terang + retry token + pindai token.
+        cancelDarkGuards();
+        tokenPeriodicHandler.removeCallbacks(tokenPeriodicRunnable);
         tokenRetryHandler.removeCallbacks(tokenRetryRunnable);
         if (webView != null) {
             webView.destroy();
             webView = null;
         }
         super.onDestroy();
+    }
+
+    /** v2.1: simpan state WebView (URL + riwayat + posisi scroll) supaya
+     *  recreate() saat ganti tema tidak kehilangan halaman/chat. */
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (webView != null) {
+            try {
+                webView.saveState(outState);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /** Pulihkan state WebView dari savedInstanceState; false bila tidak
+     *  ada state yang bisa dipulihkan (panggil loadCurrentProfileUrl). */
+    private boolean restoreWebViewState(Bundle savedState) {
+        if (webView == null || savedState == null) return false;
+        try {
+            return webView.restoreState(savedState) != null;
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private int dp(int v) {

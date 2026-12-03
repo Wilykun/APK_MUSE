@@ -93,6 +93,18 @@ public final class ProfileStats {
     }
 
     /**
+     * v2.1: putuskan apakah tema yang berlaku adalah GELAP — logika murni
+     * supaya bisa dites standalone (TestV21). mode "dark" -> selalu
+     * gelap, "light" -> selalu terang, lainnya ("system") -> ikut
+     * perangkat (systemDark). Dipakai wrapNightContext + isDarkTheme.
+     */
+    public static boolean resolveDark(String mode, boolean systemDark) {
+        if ("dark".equals(mode)) return true;
+        if ("light".equals(mode)) return false;
+        return systemDark;
+    }
+
+    /**
      * Normalkan nama profil hasil edit pengguna: spasi luar dibuang;
      * kosong (atau hanya spasi) -> nama default ("Akun Muse N");
      * lebih dari 24 karakter -> dipotong 24 karakter (tanpa spasi
