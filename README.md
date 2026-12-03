@@ -6,21 +6,21 @@
 > **Bukan aplikasi resmi Meta/Muse.**
 
 
-[![Download APK v1.7](https://img.shields.io/badge/Download-APK_v1.7-4ADE80?style=for-the-badge&logo=android)](https://github.com/Wilykun/APK_MUSE/releases/download/v1.7/Muse-Multi-v1.7-release.apk)
+[![Download APK v1.8](https://img.shields.io/badge/Download-APK_v1.8-4ADE80?style=for-the-badge&logo=android)](https://github.com/Wilykun/APK_MUSE/releases/download/v1.8/Muse-Multi-v1.8-release.apk)
 [![Releases](https://img.shields.io/badge/Releases-Lihat-2563EB?style=for-the-badge)](https://github.com/Wilykun/APK_MUSE/releases)
 [![Build](https://github.com/Wilykun/APK_MUSE/actions/workflows/build-apk.yml/badge.svg)](https://github.com/Wilykun/APK_MUSE/actions)
 
 
-**Versi terbaru: v1.7** • Paket `com.wily.musemulti` • minSdk 21 • targetSdk 28 • ±286 KB
+**Versi terbaru: v1.8** • Paket `com.wily.musemulti` • minSdk 21 • targetSdk 28 • ±286 KB
 
 
 ## Download
 
 
-[![Download APK v1.7](https://img.shields.io/badge/Download-APK_v1.7-4ADE80?style=for-the-badge&logo=android)](https://github.com/Wilykun/APK_MUSE/releases/download/v1.7/Muse-Multi-v1.7-release.apk)
+[![Download APK v1.8](https://img.shields.io/badge/Download-APK_v1.8-4ADE80?style=for-the-badge&logo=android)](https://github.com/Wilykun/APK_MUSE/releases/download/v1.8/Muse-Multi-v1.8-release.apk)
 
 
-SHA-256: `da5e61101c623bc6cb8dd21609a09687fde502546df76e2d25f4d1222e9487d8`
+SHA-256: `01d008cd482edea105f4983a0276e0b88eee64528b055aa93bbff6db99dfa8a7`
 
 
 ## Fitur
