@@ -137,6 +137,97 @@ public final class ProfileAvatar {
         } catch (Exception ignored) {}
     }
 
+    // ---------- Ikon situs Muse (v2.0) ----------
+
+    /**
+     * v2.0 (permintaan Wily, 4 Des 2026 ~05:41 WIB): logo di header
+     * halaman awal seharusnya IKON MUSE ASLI, bukan huruf "M" polos.
+     * Ikon diambil dari halaman muse.ai (link rel=icon /
+     * apple-touch-icon) oleh BrowserActivity, diunduh sekali, lalu
+     * disimpan lokal sebagai files/muse_icon.png (bukan hotlink tiap
+     * render). Kalau ikon tidak ketemu / unduhan gagal / file rusak,
+     * header tetap menampilkan huruf "M" (fallback aman).
+     * File TIDAK ikut ke repo GitHub (data runtime, seperti avatar).
+     */
+    private static final String MUSE_ICON_FILE = "muse_icon.png";
+
+    /** File ikon situs Muse (files/muse_icon.png). */
+    public static File museIconFile(Context ctx) {
+        return new File(ctx.getFilesDir(), MUSE_ICON_FILE);
+    }
+
+    /** True bila file ikon situs ada dan tidak kosong. */
+    public static boolean hasMuseIcon(Context ctx) {
+        File f = museIconFile(ctx);
+        return f.exists() && f.length() > 0;
+    }
+
+    /**
+     * Muat bitmap ikon situs dari file lokal. Kembalikan null bila
+     * tidak ada / rusak — dan hapus file rusak itu supaya percobaan
+     * berikutnya tidak membaca file yang sama lagi. Tidak pernah throw.
+     */
+    public static Bitmap loadMuseIcon(Context ctx) {
+        File f = museIconFile(ctx);
+        if (!f.exists() || f.length() <= 0) return null;
+        try {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inPreferredConfig = Bitmap.Config.RGB_565;
+            Bitmap b = BitmapFactory.decodeFile(f.getAbsolutePath(), o);
+            if (b == null) {
+                f.delete(); // file rusak — hapus supaya tidak dibaca lagi.
+            }
+            return b;
+        } catch (OutOfMemoryError e) {
+            return null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * Simpan bitmap sebagai ikon situs (di-downscale dulu ke maks
+     * 128px bila masih lebih besar). Ditulis ke file sementara lalu
+     * di-rename supaya file lama tidak pernah setengah tertulis.
+     * Kembalikan true bila berhasil. Bitmap .ico/.svg tidak bisa
+     * di-decode Android — pemanggil sudah memastikan decode berhasil
+     * sebelum memanggil ini (decode gagal = tetap huruf "M").
+     */
+    public static boolean saveMuseIcon(Context ctx, Bitmap src) {
+        if (src == null || src.isRecycled()) return false;
+        Bitmap bmp = src;
+        Bitmap scaled = null;
+        try {
+            if (bmp.getWidth() > MAX_PX || bmp.getHeight() > MAX_PX) {
+                float scale = Math.min((float) MAX_PX / bmp.getWidth(),
+                        (float) MAX_PX / bmp.getHeight());
+                int w = Math.max(1, Math.round(bmp.getWidth() * scale));
+                int h = Math.max(1, Math.round(bmp.getHeight() * scale));
+                scaled = Bitmap.createScaledBitmap(bmp, w, h, true);
+                if (scaled != null) bmp = scaled;
+            }
+            File tmp = new File(ctx.getFilesDir(), "muse_icon.tmp");
+            File dst = museIconFile(ctx);
+            FileOutputStream out = new FileOutputStream(tmp);
+            try {
+                if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, out)) return false;
+            } finally {
+                try { out.close(); } catch (Exception ignored) {}
+            }
+            if (!tmp.renameTo(dst)) {
+                copyFile(tmp, dst);
+                tmp.delete();
+            }
+            return dst.exists() && dst.length() > 0;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (scaled != null && scaled != src && !scaled.isRecycled()) {
+                scaled.recycle();
+            }
+        }
+    }
+
     /**
      * Geser file avatar saat profil dihapus (dipanggil shiftProfilesDown):
      * file avatar_<i+1>.png pindah ke avatar_<i>.png untuk i dari

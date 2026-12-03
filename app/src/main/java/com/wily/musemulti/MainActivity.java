@@ -87,6 +87,19 @@ import java.util.Locale;
  * di halaman awal (angka nyata dari data lokal saja: profil login,
  * sesi aktif, total cookie, token Muse, total waktu login, tugas) dan
  * uptime DIHAPUS dari bar bawah browser (hanya di kartu halaman awal).
+ * v2.0 (BUKTI HP Wily, screenshot 4 Des 2026 05:34-05:36 WIB, v1.9):
+ * avatar manual BEKERJA, tombol tema tampil di toolbar, uptime hilang
+ * dari bar bawah, STATISTIK tampil — tapi MODE GELAP WEB GAGAL (ikon
+ * bulan hijau tapi halaman muse.ai tetap putih). v2.0: (a) nama profil
+ * BISA DIEDIT (ketuk nama / ikon pensil, tersimpan per profil, ikut
+ * geser saat hapus akun); (b) logo header = IKON MUSE ASLI dari situs
+ * (diunduh lokal files/muse_icon.png, fallback huruf "M"); (c) STATISTIK
+ * dilengkapi (Terakhir Login, Login Hari Ini, kartu Token Gratis %
+ * + jumlah K/M/B per akun — deteksi dari halaman yang sedang dimuat,
+ * "—" bila tidak ketemu, TIDAK PERNAH angka palsu) dengan label
+ * Total Cookie vs Token Muse diperjelas; (d) mode gelap web diperbaiki
+ * di BrowserActivity (diterapkan ulang saat ganti tema + dijaga
+ * MutationObserver + colorScheme + verifikasi baca-balik).
  * Bukan aplikasi resmi Meta/Muse. Login manual oleh pengguna,
  * cookie/sesi hanya disimpan lokal di HP ini (SharedPreferences privat).
  */
@@ -126,6 +139,29 @@ public class MainActivity extends Activity {
     // otomatis dilewati supaya foto pilihan tidak tertimpa). Dihapus
     // saat logout/reset (bersama file avatarnya).
     public static final String KEY_AVATAR_MANUAL = "avatar_manual";
+    // v2.0: NAMA PROFIL custom (diubah pengguna lewat ketuk nama /
+    // ikon pensil di kartu). Kosong = default "Akun Muse N".
+    // Disalin copyProfilePrefs apa adanya, jadi ikut geser saat hapus
+    // akun (tidak tertukar antar profil). Maks 24 karakter (lihat
+    // ProfileStats.normalizeProfileName).
+    public static final String KEY_PROFILE_NAME = "profile_name";
+    // v2.0: milidetik login TERAKHIR profil ini (dicatat recordLoginEvent
+    // bersamaan dengan riwayat string) — dipakai seksi STATISTIK
+    // "Terakhir Login" tanpa harus mengurai string riwayat lama.
+    public static final String KEY_LAST_LOGIN_MILLIS = "last_login_millis";
+    // v2.0: TOKEN GRATIS per profil (dideteksi BrowserActivity dari
+    // indikator pemakaian di halaman yang sedang dimuat — BUKAN dari
+    // halaman settings, BUKAN scraping isi chat). count = jumlah token
+    // tersisa (-1 = tidak diketahui), pct = persen tersisa 0..100
+    // (-1 = tidak diketahui), time = milidetik saat terdeteksi.
+    // "—" ditampilkan bila keduanya -1 (TIDAK PERNAH angka palsu).
+    public static final String KEY_TOKEN_COUNT = "token_free_count";
+    public static final String KEY_TOKEN_PCT = "token_free_pct";
+    public static final String KEY_TOKEN_TIME = "token_free_time";
+    // v2.0: URL ikon situs muse.ai yang terakhir berhasil diunduh
+    // (disimpan di PREF_SETTINGS, bukan per profil — satu situs, satu
+    // ikon). File gambarnya files/muse_icon.png (lihat ProfileAvatar).
+    public static final String KEY_MUSE_ICON_URL = "muse_icon_url";
     // Sekali jalan di v1.5: reset SEMUA profil ke BELUM LOGIN (hapus cookie
     // tersimpan + flag + timestamp + riwayat) — hitungan login v1.1-v1.4
     // terbukti tidak bisa dipercaya dan Wily memastikan belum ada yang login.
@@ -161,6 +197,10 @@ public class MainActivity extends Activity {
     private int SCRIM;
     private boolean appliedDark;
     private ImageButton themeBtn;
+    // v2.0: logo header = IKON MUSE ASLI (ImageView) bila file
+    // files/muse_icon.png ada, huruf "M" (TextView) bila tidak ada.
+    private ImageView headerLogoImg;
+    private TextView headerLogoText;
     // v1.7: background gambar (wallpaper anime) + scrim. Bitmap di-decode
     // sekali di onCreate dan di-recycle di onDestroy.
     private Bitmap bgBitmap;
@@ -232,17 +272,39 @@ public class MainActivity extends Activity {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
+        // v2.0: logo header = IKON MUSE ASLI (foto ikon situs, 56x56)
+        // bila files/muse_icon.png ada; huruf "M" bila belum ada / gagal
+        // unduh. Wadah FrameLayout supaya gambar + fallback "M" menempati
+        // posisi yang sama (seperti avatarContainer ProfileAvatar).
+        FrameLayout logoBox = new FrameLayout(this);
+        logoBox.setBackground(avatarBg());
+        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(56), dp(56));
+        logoLp.setMargins(0, 0, dp(12), 0);
+        logoBox.setLayoutParams(logoLp);
+        ImageView logoImg = new ImageView(this);
+        logoImg.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        logoImg.setVisibility(View.GONE);
+        FrameLayout.LayoutParams logoImgLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT);
+        int logoMargin = dp(2);
+        logoImgLp.setMargins(logoMargin, logoMargin, logoMargin, logoMargin);
+        logoImg.setLayoutParams(logoImgLp);
+        logoBox.addView(logoImg);
+        headerLogoImg = logoImg;
         TextView logo = new TextView(this);
         logo.setText("M");
         logo.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         logo.setTextSize(24);
         logo.setTextColor(GREEN);
         logo.setGravity(Gravity.CENTER);
-        logo.setBackground(avatarBg());
-        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(56), dp(56));
-        logoLp.setMargins(0, 0, dp(12), 0);
-        logo.setLayoutParams(logoLp);
-        header.addView(logo);
+        logo.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        logoBox.addView(logo);
+        headerLogoText = logo;
+        header.addView(logoBox);
+        refreshHeaderLogo();
 
         LinearLayout headerText = new LinearLayout(this);
         headerText.setOrientation(LinearLayout.VERTICAL);
@@ -450,6 +512,9 @@ public class MainActivity extends Activity {
             recreate();
             return;
         }
+        // v2.0: ikon header bisa saja baru selesai diunduh saat pengguna
+        // kembali dari browser — segarkan tampilannya.
+        refreshHeaderLogo();
         buildProfileCards();
         startLoginTimer();
     }
@@ -494,13 +559,22 @@ public class MainActivity extends Activity {
      *  - Sesi Aktif: profil yang menyimpan >= 1 cookie penanda login
      *    (sesi tersimpan, walau flag halaman belum terkonfirmasi).
      *  - Total Cookie: SEMUA cookie tersimpan di semua profil
-     *    (LoginStatus.totalCookieCount).
+     *    (LoginStatus.totalCookieCount) — sub-label "semua cookie".
      *  - Token Muse: cookie sesi/auth tersimpan di semua profil
      *    (LoginStatus.authCookieCount) — itulah token sesi Muse di HP
-     *    ini. TIDAK diambil dari halaman muse.ai, TIDAK scraping.
+     *    ini, sub-label "cookie sesi/auth". TIDAK diambil dari halaman
+     *    muse.ai, TIDAK scraping.
      *  - Total Waktu Login: jumlah timer login aktif (berdetak 1 detik
      *    lewat updateLoginTimers, tanpa rebuild seksi ini).
      *  - Tugas: "X profil belum login" atau "Semua profil sudah login".
+     * v2.0 (tambahan, permintaan Wily 4 Des 2026 ~05:41 + ~05:45 WIB):
+     *  - Token Gratis: jumlah token paket gratis tersisa (format K/M/B)
+     *    + % tersisa, PER AKUN — yang ditampilkan adalah profil yang
+     *    TERAKHIR DIBUKA di antara profil yang punya data deteksi (jadi
+     *    sesudah pindah profil, kartu menampilkan token akun itu).
+     *    "—" bila tidak ada data (TIDAK PERNAH angka palsu).
+     *  - Login Hari Ini: jumlah kejadian login hari ini (dari riwayat).
+     *  - Terakhir Login: waktu login terakhir di semua profil.
      * Grid 2 kolom kotak pixel sesuai tema; lebar pas HP, tidak overflow
      * (kotak weight 1, teks single-line + ellipsize).
      */
@@ -532,41 +606,28 @@ public class MainActivity extends Activity {
         statsContainer.addView(title);
 
         statsContainer.addView(statsGridRow(
-                statCell(String.valueOf(loggedIn) + "/" + total, "PROFIL LOGIN"),
-                statCell(String.valueOf(sesiAktif), "SESI AKTIF")));
+                statCell(String.valueOf(loggedIn) + "/" + total, "PROFIL LOGIN", null, 20),
+                statCell(String.valueOf(sesiAktif), "SESI AKTIF", null, 20)));
+        // v2.0: sub-label memperjelas bedanya Total Cookie (SEMUA cookie)
+        // dengan Token Muse (hanya cookie sesi/auth) — dulu dua angka ini
+        // membingungkan karena 13 vs 2 tanpa penjelasan.
         statsContainer.addView(statsGridRow(
-                statCell(String.valueOf(totalCookie), "TOTAL COOKIE"),
-                statCell(String.valueOf(tokenMuse), "TOKEN MUSE")));
+                statCell(String.valueOf(totalCookie), "TOTAL COOKIE", "semua cookie", 20),
+                statCell(String.valueOf(tokenMuse), "TOKEN MUSE", "cookie sesi/auth", 20)));
+        // v2.0: Token Gratis (per akun) + Login Hari Ini.
+        statsContainer.addView(statsGridRow(
+                tokenFreeCell(),
+                statCell(String.valueOf(loginsToday()), "LOGIN HARI INI",
+                        "kali login hari ini", 20)));
+        // v2.0: Terakhir Login — kotak selebar penuh (tanggal + jam tidak
+        // muat di setengah lebar HP).
+        statsContainer.addView(lastLoginBox());
 
         // Total waktu login — kotak selebar penuh, nilainya berdetak
         // tiap 1 detik (statsTotalLoginTime di-update updateLoginTimers).
-        LinearLayout timeBox = new LinearLayout(this);
-        timeBox.setOrientation(LinearLayout.VERTICAL);
-        timeBox.setGravity(Gravity.CENTER);
-        timeBox.setBackground(cardBg());
-        timeBox.setPadding(dp(10), dp(10), dp(10), dp(10));
-        LinearLayout.LayoutParams timeLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        timeLp.setMargins(0, dp(8), 0, 0);
-        timeBox.setLayoutParams(timeLp);
-        statsTotalLoginTime = new TextView(this);
-        statsTotalLoginTime.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        statsTotalLoginTime.setTextSize(20);
-        statsTotalLoginTime.setTextColor(GREEN);
-        statsTotalLoginTime.setGravity(Gravity.CENTER);
-        statsTotalLoginTime.setSingleLine(true);
-        statsTotalLoginTime.setText(formatElapsed(totalLoginMillis()));
-        timeBox.addView(statsTotalLoginTime);
-        TextView timeLabel = new TextView(this);
-        timeLabel.setText("TOTAL WAKTU LOGIN");
-        timeLabel.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        timeLabel.setTextSize(10);
-        timeLabel.setTextColor(MUTED);
-        timeLabel.setLetterSpacing(0.12f);
-        timeLabel.setGravity(Gravity.CENTER);
-        timeLabel.setPadding(0, dp(2), 0, 0);
-        timeLabel.setSingleLine(true);
-        timeBox.addView(timeLabel);
+        LinearLayout timeBox = fullWidthStatCell(
+                formatElapsed(totalLoginMillis()), "TOTAL WAKTU LOGIN", null, 20);
+        statsTotalLoginTime = (TextView) timeBox.getTag();
         statsContainer.addView(timeBox);
 
         // Baris tugas — ikon centang vector + satu kalimat nyata.
@@ -623,8 +684,9 @@ public class MainActivity extends Activity {
         return row;
     }
 
-    /** Satu kotak statistik: angka besar hijau + label kecil. */
-    private LinearLayout statCell(String value, String label) {
+    /** Satu kotak statistik: angka besar hijau + label kecil (+ sub-label
+     *  kecil bila ada, mis. "semua cookie" — null berarti tanpa sub). */
+    private LinearLayout statCell(String value, String label, String sub, int valueSp) {
         LinearLayout cell = new LinearLayout(this);
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setGravity(Gravity.CENTER);
@@ -633,7 +695,7 @@ public class MainActivity extends Activity {
         TextView v = new TextView(this);
         v.setText(value);
         v.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        v.setTextSize(20);
+        v.setTextSize(valueSp);
         v.setTextColor(GREEN);
         v.setGravity(Gravity.CENTER);
         v.setSingleLine(true);
@@ -650,7 +712,163 @@ public class MainActivity extends Activity {
         l.setSingleLine(true);
         l.setEllipsize(TextUtils.TruncateAt.END);
         cell.addView(l);
+        if (sub != null && !sub.isEmpty()) {
+            TextView s = new TextView(this);
+            s.setText(sub);
+            s.setTypeface(Typeface.MONOSPACE);
+            s.setTextSize(9);
+            s.setTextColor(MUTED);
+            s.setGravity(Gravity.CENTER);
+            s.setPadding(0, dp(1), 0, 0);
+            s.setSingleLine(true);
+            s.setEllipsize(TextUtils.TruncateAt.END);
+            cell.addView(s);
+        }
         return cell;
+    }
+
+    /** Kotak statistik selebar penuh: nilai besar + label (+ sub opsional).
+     *  Nilai TextView disimpan di tag kotak supaya bisa di-update tanpa
+     *  rebuild (dipakai Total Waktu Login yang berdetak tiap 1 detik). */
+    private LinearLayout fullWidthStatCell(String value, String label, String sub, int valueSp) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setBackground(cardBg());
+        box.setPadding(dp(10), dp(10), dp(10), dp(10));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(8), 0, 0);
+        box.setLayoutParams(lp);
+        TextView v = new TextView(this);
+        v.setText(value);
+        v.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        v.setTextSize(valueSp);
+        v.setTextColor(GREEN);
+        v.setGravity(Gravity.CENTER);
+        v.setSingleLine(true);
+        v.setEllipsize(TextUtils.TruncateAt.END);
+        box.addView(v);
+        box.setTag(v);
+        TextView l = new TextView(this);
+        l.setText(label);
+        l.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        l.setTextSize(10);
+        l.setTextColor(MUTED);
+        l.setLetterSpacing(0.12f);
+        l.setGravity(Gravity.CENTER);
+        l.setPadding(0, dp(2), 0, 0);
+        l.setSingleLine(true);
+        l.setEllipsize(TextUtils.TruncateAt.END);
+        box.addView(l);
+        if (sub != null && !sub.isEmpty()) {
+            TextView s = new TextView(this);
+            s.setText(sub);
+            s.setTypeface(Typeface.MONOSPACE);
+            s.setTextSize(9);
+            s.setTextColor(MUTED);
+            s.setGravity(Gravity.CENTER);
+            s.setPadding(0, dp(1), 0, 0);
+            s.setSingleLine(true);
+            s.setEllipsize(TextUtils.TruncateAt.END);
+            box.addView(s);
+        }
+        return box;
+    }
+
+    /**
+     * v2.0: kartu TOKEN GRATIS (per akun). Data disimpan PER PROFIL oleh
+     * BrowserActivity (KEY_TOKEN_COUNT / KEY_TOKEN_PCT / KEY_TOKEN_TIME);
+     * yang DITAMPILKAN adalah profil yang TERAKHIR DIBUKA di antara
+     * profil yang punya data deteksi — jadi sesudah pindah profil di
+     * browser dan kembali ke halaman awal, kartu menampilkan token akun
+     * itu (bukan satu angka global). Tampilan:
+     *  - jumlah + % diketahui: nilai "1.5M", sub "Akun Muse 1 • 75% tersisa"
+     *  - hanya % diketahui: nilai "75%", sub "Akun Muse 1 • jumlah —"
+     *  - hanya jumlah diketahui: nilai "850K", sub "Akun Muse 1 • sisa paket gratis"
+     *  - tidak ada data: nilai "—", sub "buka halaman akun untuk deteksi"
+     * TIDAK PERNAH angka palsu/tebakan.
+     */
+    private LinearLayout tokenFreeCell() {
+        int bestPid = -1;
+        long bestOpened = -1;
+        long bestCount = -1;
+        int bestPct = -1;
+        for (int i = 1; i <= getProfileCount(); i++) {
+            SharedPreferences p = prefs(i);
+            long c = p.getLong(KEY_TOKEN_COUNT, -1);
+            int pc = p.getInt(KEY_TOKEN_PCT, -1);
+            if (c < 0 && pc < 0) continue;
+            long opened = p.getLong(KEY_LAST_OPENED, 0);
+            if (opened > bestOpened) {
+                bestOpened = opened;
+                bestPid = i;
+                bestCount = c;
+                bestPct = pc;
+            }
+        }
+        if (bestPid < 0) {
+            return statCell("—", "TOKEN GRATIS",
+                    "buka halaman akun untuk deteksi", 20);
+        }
+        String who = getProfileName(bestPid);
+        if (bestCount >= 0 && bestPct >= 0) {
+            return statCell(ProfileStats.formatCompact(bestCount), "TOKEN GRATIS",
+                    who + " • " + bestPct + "% tersisa", 20);
+        } else if (bestPct >= 0) {
+            return statCell(bestPct + "%", "TOKEN GRATIS",
+                    who + " • jumlah —", 20);
+        } else {
+            return statCell(ProfileStats.formatCompact(bestCount), "TOKEN GRATIS",
+                    who + " • sisa paket gratis", 20);
+        }
+    }
+
+    /**
+     * v2.0: kotak TERAKHIR LOGIN (selebar penuh). Login terakhir di
+     * SEMUA profil: milidetik terbesar (KEY_LAST_LOGIN_MILLIS, v2.0+),
+     * jatuh kembali ke penguraian string riwayat untuk login lama
+     * (sebelum v2.0). "—" bila belum ada yang pernah login.
+     */
+    private LinearLayout lastLoginBox() {
+        long best = -1;
+        int bestPid = -1;
+        for (int i = 1; i <= getProfileCount(); i++) {
+            long t = prefs(i).getLong(KEY_LAST_LOGIN_MILLIS, 0);
+            if (t <= 0) {
+                String hist = prefs(i).getString(KEY_LOGIN_HISTORY, "");
+                if (hist != null && !hist.isEmpty()) {
+                    t = ProfileStats.parseHistoryTime(hist.split("\\|")[0],
+                            Locale.getDefault());
+                }
+            }
+            if (t > best) {
+                best = t;
+                bestPid = i;
+            }
+        }
+        String value = best > 0
+                ? new SimpleDateFormat("dd MMM yyyy HH:mm", Locale.getDefault())
+                        .format(new Date(best))
+                : "—";
+        String sub = bestPid > 0 ? getProfileName(bestPid) : null;
+        return fullWidthStatCell(value, "TERAKHIR LOGIN", sub, 16);
+    }
+
+    /** v2.0: jumlah kejadian login HARI INI di semua profil (dari riwayat
+     *  login, maks 10 entri per profil). Entri yang tidak bisa diurai
+     *  tanggalnya dilewati (tidak dihitung, tidak crash). */
+    private int loginsToday() {
+        int n = 0;
+        for (int i = 1; i <= getProfileCount(); i++) {
+            String hist = prefs(i).getString(KEY_LOGIN_HISTORY, "");
+            if (hist == null || hist.isEmpty()) continue;
+            for (String e : hist.split("\\|")) {
+                long t = ProfileStats.parseHistoryTime(e, Locale.getDefault());
+                if (t > 0 && ProfileStats.isToday(t)) n++;
+            }
+        }
+        return n;
     }
 
     /** Jumlah milidetik semua timer login yang sedang berjalan. */
@@ -789,6 +1007,40 @@ public class MainActivity extends Activity {
         return v;
     }
 
+    /** v2.0: tampilkan ikon Muse asli di header bila file lokal ada,
+     *  huruf "M" bila tidak ada / file rusak. Dipanggil di onCreate
+     *  (sekali, sesudah header dibangun) dan onResume (ikon bisa saja
+     *  baru selesai diunduh BrowserActivity saat pengguna kembali). */
+    private void refreshHeaderLogo() {
+        if (headerLogoImg == null || headerLogoText == null) return;
+        Bitmap bmp = ProfileAvatar.loadMuseIcon(this);
+        if (bmp != null) {
+            headerLogoImg.setImageBitmap(bmp);
+            headerLogoImg.setVisibility(View.VISIBLE);
+            headerLogoText.setVisibility(View.GONE);
+        } else {
+            headerLogoImg.setImageBitmap(null);
+            headerLogoImg.setVisibility(View.GONE);
+            headerLogoText.setVisibility(View.VISIBLE);
+        }
+    }
+
+    /** v2.0: nama tampil profil ini — nama custom bila pernah diubah
+     *  pengguna, "Akun Muse N" bila belum. Dipakai kartu, toolbar
+     *  browser, dialog Pindah Profil, dan pesan dialog/toast. */
+    public static String getProfileName(Context ctx, int profileId) {
+        String def = "Akun Muse " + profileId;
+        SharedPreferences p = ctx.getSharedPreferences(
+                PREF_PREFIX + profileId, Context.MODE_PRIVATE);
+        String custom = p.getString(KEY_PROFILE_NAME, "");
+        if (custom == null || custom.trim().isEmpty()) return def;
+        return ProfileStats.normalizeProfileName(custom, def);
+    }
+
+    private String getProfileName(int profileId) {
+        return getProfileName(this, profileId);
+    }
+
     private SharedPreferences prefs(int profileId) {
         return getSharedPreferences(PREF_PREFIX + profileId, MODE_PRIVATE);
     }
@@ -831,7 +1083,10 @@ public class MainActivity extends Activity {
     }
 
     /** Catat satu kejadian login ke riwayat profil (maks 10, terbaru dulu).
-     *  Dipanggil BrowserActivity hanya saat flag berubah false -> true. */
+     *  Dipanggil BrowserActivity hanya saat flag berubah false -> true.
+     *  v2.0: sekalian simpan KEY_LAST_LOGIN_MILLIS (angka, bukan string)
+     *  supaya seksi STATISTIK "Terakhir Login" tidak perlu mengurai
+     *  string riwayat. */
     public static void recordLoginEvent(Context ctx, int profileId) {
         SharedPreferences p = ctx.getSharedPreferences(
                 PREF_PREFIX + profileId, Context.MODE_PRIVATE);
@@ -845,7 +1100,9 @@ public class MainActivity extends Activity {
             if (sb.length() > 0) sb.append("|");
             sb.append(parts[i]);
         }
-        p.edit().putString(KEY_LOGIN_HISTORY, sb.toString()).apply();
+        p.edit().putString(KEY_LOGIN_HISTORY, sb.toString())
+                .putLong(KEY_LAST_LOGIN_MILLIS, System.currentTimeMillis())
+                .apply();
     }
 
     // ---------- Tema MALAM/SIANG/SYSTEM (v1.5) ----------
@@ -1062,7 +1319,10 @@ public class MainActivity extends Activity {
 
     private LinearLayout buildCard(final int profileId) {
         final SharedPreferences p = prefs(profileId);
-        final String name = "Akun Muse " + profileId;
+        // v2.0: nama custom bila pernah diubah pengguna, "Akun Muse N"
+        // bila belum. Dipakai kartu, toolbar browser (via intent),
+        // dialog Pindah Profil, dan pesan dialog/toast.
+        final String name = getProfileName(profileId);
         final int count = cookieCount(profileId);
         final long lastOpened = p.getLong(KEY_LAST_OPENED, 0);
         // v1.5: login = flag halaman DAN cookie penanda login bernilai token.
@@ -1118,6 +1378,14 @@ public class MainActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         info.setLayoutParams(infoLp);
 
+        // v2.0: NAMA PROFIL BISA DIEDIT — ketuk nama ATAU ikon pensil
+        // kecil di sebelahnya untuk mengubah nama (dialog edit teks,
+        // tersimpan per profil, maks 24 karakter, kosong = kembali ke
+        // default "Akun Muse N"). Nama tampil di kartu, toolbar browser,
+        // dan dialog Pindah Profil.
+        LinearLayout nameRow = new LinearLayout(this);
+        nameRow.setOrientation(LinearLayout.HORIZONTAL);
+        nameRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView nameView = new TextView(this);
         nameView.setText(name);
         nameView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
@@ -1125,7 +1393,26 @@ public class MainActivity extends Activity {
         nameView.setTextColor(TEXT);
         nameView.setSingleLine(true);
         nameView.setEllipsize(TextUtils.TruncateAt.END);
-        info.addView(nameView);
+        nameRow.addView(nameView, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        ImageButton editBtn = new ImageButton(this);
+        editBtn.setImageResource(R.drawable.ic_edit);
+        editBtn.setColorFilter(MUTED);
+        editBtn.setBackgroundColor(0x00000000);
+        editBtn.setPadding(dp(6), dp(6), dp(6), dp(6));
+        editBtn.setContentDescription("Ubah nama profil");
+        LinearLayout.LayoutParams editLp = new LinearLayout.LayoutParams(dp(28), dp(28));
+        editLp.setMargins(dp(4), 0, 0, 0);
+        editBtn.setLayoutParams(editLp);
+        View.OnClickListener renameClick = new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                showRenameDialog(profileId);
+            }
+        };
+        nameView.setOnClickListener(renameClick);
+        editBtn.setOnClickListener(renameClick);
+        nameRow.addView(editBtn);
+        info.addView(nameRow);
 
         TextView subView = new TextView(this);
         String lastText = lastOpened > 0
@@ -1318,6 +1605,48 @@ public class MainActivity extends Activity {
     }
 
     /**
+     * v2.0: DIALOG EDIT NAMA PROFIL. EditText sudah terisi nama sekarang;
+     * Simpan -> normalkan (ProfileStats.normalizeProfileName: spasi luar
+     * dibuang, kosong = kembali ke default "Akun Muse N", maks 24 karakter
+     * dipotong) -> simpan KEY_PROFILE_NAME -> rebuild kartu. Nama ikut
+     * geser saat hapus akun (copyProfilePrefs menyalin semua data profil).
+     * Tidak pernah crash pada input kosong/aneh.
+     */
+    private void showRenameDialog(final int profileId) {
+        final String def = "Akun Muse " + profileId;
+        final android.widget.EditText input = new android.widget.EditText(this);
+        input.setText(getProfileName(profileId));
+        input.setSingleLine(true);
+        input.setSelection(input.getText().length());
+        input.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        input.setTextSize(16);
+        input.setTextColor(TEXT);
+        input.setHint(def);
+        int pad = dp(16);
+        input.setPadding(pad, pad, pad, pad);
+        new AlertDialog.Builder(this)
+                .setTitle("Ubah Nama Profil")
+                .setView(input)
+                .setPositiveButton("Simpan",
+                        new android.content.DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(android.content.DialogInterface d, int which) {
+                                String raw = input.getText() == null
+                                        ? "" : input.getText().toString();
+                                String saved = ProfileStats.normalizeProfileName(raw, def);
+                                prefs(profileId).edit()
+                                        .putString(KEY_PROFILE_NAME, saved).apply();
+                                Toast.makeText(MainActivity.this,
+                                        "Nama diubah jadi \"" + saved + "\"",
+                                        Toast.LENGTH_SHORT).show();
+                                buildProfileCards();
+                            }
+                        })
+                .setNegativeButton("Batal", null)
+                .show();
+    }
+
+    /**
      * HAPUS AKUN v1.5: dialog konfirmasi dulu, lalu hapus SEMUA data profil
      * itu dan GESER NAIK profil setelahnya (M3 jadi M2, dst.) supaya tidak
      * ada nomor yang bolong. Data profil lain TIDAK ikut terhapus, dan
@@ -1331,9 +1660,10 @@ public class MainActivity extends Activity {
                     Toast.LENGTH_SHORT).show();
             return;
         }
+        final String delName = getProfileName(deletedId);
         new AlertDialog.Builder(this)
                 .setTitle("Hapus Akun")
-                .setMessage("Hapus Akun Muse " + deletedId + "? Cookie, status "
+                .setMessage("Hapus " + delName + "? Cookie, status "
                         + "login, timer login, riwayat, dan URL terakhir profil "
                         + "ini akan dihapus. Profil lain tidak ikut terhapus.")
                 .setPositiveButton("Hapus", new android.content.DialogInterface.OnClickListener() {
@@ -1341,7 +1671,7 @@ public class MainActivity extends Activity {
                     public void onClick(android.content.DialogInterface d, int which) {
                         shiftProfilesDown(deletedId, total);
                         Toast.makeText(MainActivity.this,
-                                "Akun Muse " + deletedId + " dihapus",
+                                delName + " dihapus",
                                 Toast.LENGTH_SHORT).show();
                         buildProfileCards();
                     }
@@ -1430,7 +1760,7 @@ public class MainActivity extends Activity {
                         if (isFinishing() || isDestroyed()) return;
                         if (ok) {
                             Toast.makeText(MainActivity.this,
-                                    "Avatar Akun Muse " + pid + " diganti",
+                                    "Avatar " + getProfileName(pid) + " diganti",
                                     Toast.LENGTH_SHORT).show();
                             buildProfileCards();
                         } else {
