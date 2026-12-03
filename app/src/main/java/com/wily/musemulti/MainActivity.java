@@ -8,6 +8,7 @@ import android.content.res.Configuration;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.net.Uri;
 import android.os.Handler;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -26,6 +27,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
@@ -72,6 +74,19 @@ import java.util.Locale;
  * Kalau avatar tidak ketemu / gagal diunduh / file rusak, tampilan tetap
  * logo "M" (fallback aman, tidak pernah ada gambar rusak). Logout /
  * reset / hapus akun menghapus file avatar dan kembali ke logo "M".
+ * v1.9 (BUKTI HP Wily, screenshot 4 Des 2026 05:16-05:17 WIB): avatar
+ * v1.8 GAGAL — tetap kotak "M1" walau sudah login (1/1 LOGIN, timer
+ * jalan); selector v1.8 tidak kena DOM muse.ai yang sebenarnya. Maka
+ * avatar kini DUA JALUR: (a) deteksi otomatis diperluas di BrowserActivity
+ * (AVATAR_JS v1.9: semua img + semua elemen background-image, host avatar
+ * umum, area header/nav/menu profil, ulang 1/3/5 detik), dan (b) PILIH
+ * MANUAL — ketuk avatar/logo di kartu profil untuk memilih foto dari
+ * galeri (ACTION_GET_CONTENT, tanpa permission tambahan), di-center-crop
+ * kotak + downscale maks 128px, disimpan files/avatar_<id>.png dan
+ * DIPRIORITASKAN atas hasil deteksi otomatis. Ditambah seksi STATISTIK
+ * di halaman awal (angka nyata dari data lokal saja: profil login,
+ * sesi aktif, total cookie, token Muse, total waktu login, tugas) dan
+ * uptime DIHAPUS dari bar bawah browser (hanya di kartu halaman awal).
  * Bukan aplikasi resmi Meta/Muse. Login manual oleh pengguna,
  * cookie/sesi hanya disimpan lokal di HP ini (SharedPreferences privat).
  */
@@ -105,6 +120,12 @@ public class MainActivity extends Activity {
     // untuk melewati unduhan ulang bila URL tidak berubah). File gambarnya
     // ada di files/avatar_<id>.png (lihat ProfileAvatar).
     public static final String KEY_AVATAR_URL = "avatar_url";
+    // v1.9: avatar DIPILIH MANUAL oleh pengguna (ketuk avatar di kartu
+    // profil -> pilih foto dari galeri). True = avatar ini lebih
+    // diutamakan dari hasil deteksi otomatis BrowserActivity (fetch
+    // otomatis dilewati supaya foto pilihan tidak tertimpa). Dihapus
+    // saat logout/reset (bersama file avatarnya).
+    public static final String KEY_AVATAR_MANUAL = "avatar_manual";
     // Sekali jalan di v1.5: reset SEMUA profil ke BELUM LOGIN (hapus cookie
     // tersimpan + flag + timestamp + riwayat) — hitungan login v1.1-v1.4
     // terbukti tidak bisa dipercaya dan Wily memastikan belum ada yang login.
@@ -147,6 +168,17 @@ public class MainActivity extends Activity {
     private LinearLayout listContainer;
     private LinearLayout summaryContainer;
     private TextView titleSub;
+    // v1.9: seksi STATISTIK di bawah daftar profil — wadah + teks total
+    // waktu login yang ikut berdetak tiap 1 detik (lihat buildStatsSection
+    // dan updateLoginTimers). Angka lainnya dihitung ulang tiap
+    // buildProfileCards dari data lokal nyata (bukan contoh).
+    private LinearLayout statsContainer;
+    private TextView statsTotalLoginTime;
+    // v1.9: pilih avatar manual — kode request pemilih gambar sistem
+    // + profil yang avatarnya sedang dipilih (disimpan karena
+    // onActivityResult tidak membawa id profil).
+    private static final int REQ_PICK_AVATAR = 1001;
+    private int pendingAvatarProfile = -1;
     // Timer login realtime v1.5: TextView timer per profil yang sedang login.
     // Hanya TextView-nya yang di-update tiap 1 detik (Handler), daftar TIDAK
     // di-rebuild — supaya tidak kedip dan scroll tidak reset.
@@ -314,6 +346,12 @@ public class MainActivity extends Activity {
         });
         root.addView(addBtn);
 
+        // v1.9: seksi STATISTIK — di bawah daftar profil + tombol TAMBAH
+        // PROFIL, di atas footer disclaimer. Diisi buildStatsSection().
+        statsContainer = new LinearLayout(this);
+        statsContainer.setOrientation(LinearLayout.VERTICAL);
+        root.addView(statsContainer);
+
         View divider = new View(this);
         divider.setBackgroundColor(BORDER);
         LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
@@ -438,6 +476,7 @@ public class MainActivity extends Activity {
         timerViews.clear();
         updateThemeIcon();
         updateSummary();
+        buildStatsSection();
         if (titleSub != null) {
             titleSub.setText(getProfileCount() + " PROFIL  \u2022  MUSE.AI");
         }
@@ -445,6 +484,185 @@ public class MainActivity extends Activity {
         for (int i = 1; i <= getProfileCount(); i++) {
             listContainer.addView(buildCard(i));
         }
+    }
+
+    /**
+     * v1.9: seksi STATISTIK di halaman awal — SEMUA angka dari data lokal
+     * nyata (SharedPreferences + cookie tersimpan), TIDAK ADA angka
+     * palsu/contoh:
+     *  - Profil Login n/N: profil yang lolos isProfileLoggedIn.
+     *  - Sesi Aktif: profil yang menyimpan >= 1 cookie penanda login
+     *    (sesi tersimpan, walau flag halaman belum terkonfirmasi).
+     *  - Total Cookie: SEMUA cookie tersimpan di semua profil
+     *    (LoginStatus.totalCookieCount).
+     *  - Token Muse: cookie sesi/auth tersimpan di semua profil
+     *    (LoginStatus.authCookieCount) — itulah token sesi Muse di HP
+     *    ini. TIDAK diambil dari halaman muse.ai, TIDAK scraping.
+     *  - Total Waktu Login: jumlah timer login aktif (berdetak 1 detik
+     *    lewat updateLoginTimers, tanpa rebuild seksi ini).
+     *  - Tugas: "X profil belum login" atau "Semua profil sudah login".
+     * Grid 2 kolom kotak pixel sesuai tema; lebar pas HP, tidak overflow
+     * (kotak weight 1, teks single-line + ellipsize).
+     */
+    private void buildStatsSection() {
+        if (statsContainer == null) return;
+        statsContainer.removeAllViews();
+        int total = getProfileCount();
+        int loggedIn = 0;
+        int sesiAktif = 0;
+        int totalCookie = 0;
+        int tokenMuse = 0;
+        for (int i = 1; i <= total; i++) {
+            SharedPreferences p = prefs(i);
+            String stored = p.getString(KEY_COOKIES, "");
+            if (isProfileLoggedIn(i)) loggedIn++;
+            if (LoginStatus.authCookieCount(stored) > 0) sesiAktif++;
+            totalCookie += LoginStatus.totalCookieCount(stored);
+            tokenMuse += LoginStatus.authCookieCount(stored);
+        }
+        int belumLogin = total - loggedIn;
+
+        TextView title = new TextView(this);
+        title.setText("STATISTIK");
+        title.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        title.setTextSize(14);
+        title.setTextColor(GREEN);
+        title.setLetterSpacing(0.12f);
+        title.setPadding(0, 0, 0, dp(8));
+        statsContainer.addView(title);
+
+        statsContainer.addView(statsGridRow(
+                statCell(String.valueOf(loggedIn) + "/" + total, "PROFIL LOGIN"),
+                statCell(String.valueOf(sesiAktif), "SESI AKTIF")));
+        statsContainer.addView(statsGridRow(
+                statCell(String.valueOf(totalCookie), "TOTAL COOKIE"),
+                statCell(String.valueOf(tokenMuse), "TOKEN MUSE")));
+
+        // Total waktu login — kotak selebar penuh, nilainya berdetak
+        // tiap 1 detik (statsTotalLoginTime di-update updateLoginTimers).
+        LinearLayout timeBox = new LinearLayout(this);
+        timeBox.setOrientation(LinearLayout.VERTICAL);
+        timeBox.setGravity(Gravity.CENTER);
+        timeBox.setBackground(cardBg());
+        timeBox.setPadding(dp(10), dp(10), dp(10), dp(10));
+        LinearLayout.LayoutParams timeLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        timeLp.setMargins(0, dp(8), 0, 0);
+        timeBox.setLayoutParams(timeLp);
+        statsTotalLoginTime = new TextView(this);
+        statsTotalLoginTime.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        statsTotalLoginTime.setTextSize(20);
+        statsTotalLoginTime.setTextColor(GREEN);
+        statsTotalLoginTime.setGravity(Gravity.CENTER);
+        statsTotalLoginTime.setSingleLine(true);
+        statsTotalLoginTime.setText(formatElapsed(totalLoginMillis()));
+        timeBox.addView(statsTotalLoginTime);
+        TextView timeLabel = new TextView(this);
+        timeLabel.setText("TOTAL WAKTU LOGIN");
+        timeLabel.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        timeLabel.setTextSize(10);
+        timeLabel.setTextColor(MUTED);
+        timeLabel.setLetterSpacing(0.12f);
+        timeLabel.setGravity(Gravity.CENTER);
+        timeLabel.setPadding(0, dp(2), 0, 0);
+        timeLabel.setSingleLine(true);
+        timeBox.addView(timeLabel);
+        statsContainer.addView(timeBox);
+
+        // Baris tugas — ikon centang vector + satu kalimat nyata.
+        LinearLayout taskRow = new LinearLayout(this);
+        taskRow.setOrientation(LinearLayout.HORIZONTAL);
+        taskRow.setGravity(Gravity.CENTER_VERTICAL);
+        taskRow.setBackground(cardBg());
+        taskRow.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams taskLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        taskLp.setMargins(0, dp(8), 0, dp(12));
+        taskRow.setLayoutParams(taskLp);
+        android.widget.ImageView taskIcon = new android.widget.ImageView(this);
+        taskIcon.setImageResource(R.drawable.ic_check);
+        taskIcon.setColorFilter(belumLogin == 0 ? GREEN : MUTED);
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(20), dp(20));
+        iconLp.setMargins(0, 0, dp(8), 0);
+        taskIcon.setLayoutParams(iconLp);
+        taskRow.addView(taskIcon);
+        TextView taskText = new TextView(this);
+        taskText.setText(belumLogin == 0
+                ? "Semua profil sudah login"
+                : belumLogin + " profil belum login");
+        taskText.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        taskText.setTextSize(12);
+        taskText.setTextColor(belumLogin == 0 ? GREEN : TEXT);
+        taskText.setSingleLine(true);
+        taskText.setEllipsize(TextUtils.TruncateAt.END);
+        taskRow.addView(taskText, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        statsContainer.addView(taskRow);
+    }
+
+    /** Satu baris grid statistik: dua kotak bersebelahan (weight 1). */
+    private LinearLayout statsGridRow(LinearLayout left, LinearLayout right) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, 0, 0, dp(8));
+        row.setLayoutParams(lp);
+        // LayoutParams TIDAK BOLEH dipakai bersama dua view — masing-masing
+        // kotak punya instans sendiri (berbagi satu objek bisa merusak layout).
+        left.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(left);
+        View gap = new View(this);
+        gap.setLayoutParams(new LinearLayout.LayoutParams(dp(8),
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        row.addView(gap);
+        right.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(right);
+        return row;
+    }
+
+    /** Satu kotak statistik: angka besar hijau + label kecil. */
+    private LinearLayout statCell(String value, String label) {
+        LinearLayout cell = new LinearLayout(this);
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setGravity(Gravity.CENTER);
+        cell.setBackground(cardBg());
+        cell.setPadding(dp(10), dp(10), dp(10), dp(10));
+        TextView v = new TextView(this);
+        v.setText(value);
+        v.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        v.setTextSize(20);
+        v.setTextColor(GREEN);
+        v.setGravity(Gravity.CENTER);
+        v.setSingleLine(true);
+        v.setEllipsize(TextUtils.TruncateAt.END);
+        cell.addView(v);
+        TextView l = new TextView(this);
+        l.setText(label);
+        l.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        l.setTextSize(10);
+        l.setTextColor(MUTED);
+        l.setLetterSpacing(0.12f);
+        l.setGravity(Gravity.CENTER);
+        l.setPadding(0, dp(2), 0, 0);
+        l.setSingleLine(true);
+        l.setEllipsize(TextUtils.TruncateAt.END);
+        cell.addView(l);
+        return cell;
+    }
+
+    /** Jumlah milidetik semua timer login yang sedang berjalan. */
+    private long totalLoginMillis() {
+        long now = System.currentTimeMillis();
+        long sum = 0;
+        for (int i = 1; i <= getProfileCount(); i++) {
+            if (!isProfileLoggedIn(i)) continue;
+            long since = prefs(i).getLong(KEY_LOGIN_SINCE, 0);
+            if (since > 0 && since <= now) sum += now - since;
+        }
+        return sum;
     }
 
     /**
@@ -772,6 +990,10 @@ public class MainActivity extends Activity {
             tv.setVisibility(View.VISIBLE);
             tv.setText("LOGIN " + formatElapsed(now - since));
         }
+        // v1.9: total waktu login di seksi STATISTIK ikut berdetak.
+        if (statsTotalLoginTime != null) {
+            statsTotalLoginTime.setText(formatElapsed(totalLoginMillis()));
+        }
     }
 
     /** Format konsisten HH:MM:SS, mis. "LOGIN 00:12:34". */
@@ -879,6 +1101,15 @@ public class MainActivity extends Activity {
         avLp.setMargins(0, 0, dp(12), 0);
         avatarBox.setLayoutParams(avLp);
         ProfileAvatar.refreshAvatarContainer(this, profileId, active, avatarBox);
+        // v1.9: ketuk avatar/logo untuk PILIH FOTO MANUAL dari galeri
+        // (jaminan bila deteksi otomatis tetap tidak menemukan avatar
+        // akun Muse). Foto pilihan disimpan lokal dan lebih diutamakan
+        // dari hasil deteksi otomatis.
+        avatarBox.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                pickAvatar(profileId);
+            }
+        });
         topRow.addView(avatarBox);
 
         LinearLayout info = new LinearLayout(this);
@@ -910,6 +1141,17 @@ public class MainActivity extends Activity {
         info.addView(subView);
         topRow.addView(info);
         card.addView(topRow);
+
+        // v1.9: petunjuk kecil — avatar bisa diketuk untuk pilih foto manual.
+        TextView avatarHint = new TextView(this);
+        avatarHint.setText("Ketuk avatar untuk ganti foto");
+        avatarHint.setTypeface(Typeface.MONOSPACE);
+        avatarHint.setTextSize(10);
+        avatarHint.setTextColor(MUTED);
+        avatarHint.setSingleLine(true);
+        avatarHint.setEllipsize(TextUtils.TruncateAt.END);
+        avatarHint.setPadding(0, dp(4), 0, 0);
+        card.addView(avatarHint);
 
         // Chip status kotak.
         TextView chip = new TextView(this);
@@ -1051,6 +1293,7 @@ public class MainActivity extends Activity {
                                         .remove(KEY_LOGIN_CONFIRMED)
                                         .remove(KEY_LOGIN_SINCE)
                                         .remove(KEY_AVATAR_URL)
+                                        .remove(KEY_AVATAR_MANUAL)
                                         .apply();
                                 // v1.8: hapus juga file avatar — tampilan
                                 // kembali ke logo "M" (bukan foto akun lama).
@@ -1138,6 +1381,126 @@ public class MainActivity extends Activity {
             else if (v instanceof Float) e.putFloat(en.getKey(), (Float) v);
         }
         e.apply();
+    }
+
+    /**
+     * v1.9: PILIH AVATAR MANUAL — jaminan bila deteksi otomatis tetap
+     * tidak menemukan foto avatar akun Muse (yang terjadi di HP Wily
+     * pada v1.8). Ketuk avatar di kartu profil membuka pemilih gambar
+     * sistem (ACTION_GET_CONTENT image/*, TANPA permission tambahan —
+     * pengguna yang memilih filenya sendiri). Gambar di-center-crop
+     * kotak, di-downscale maks 128px, disimpan files/avatar_<id>.png
+     * dan ditandai KEY_AVATAR_MANUAL supaya deteksi otomatis tidak
+     * menimpanya. Foto ini tampil di kartu, toolbar, bar bawah, dan
+     * dialog Pindah Profil. Logout/reset menghapusnya (kembali logo M).
+     */
+    private void pickAvatar(int profileId) {
+        pendingAvatarProfile = profileId;
+        Intent it = new Intent(Intent.ACTION_GET_CONTENT);
+        it.setType("image/*");
+        it.addCategory(Intent.CATEGORY_OPENABLE);
+        try {
+            startActivityForResult(Intent.createChooser(it, "Pilih foto avatar"),
+                    REQ_PICK_AVATAR);
+        } catch (Exception e) {
+            pendingAvatarProfile = -1;
+            Toast.makeText(this, "Tidak ada pemilih gambar di HP ini",
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PICK_AVATAR) return;
+        final int pid = pendingAvatarProfile;
+        pendingAvatarProfile = -1;
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        if (pid < 1 || pid > getProfileCount()) return;
+        final Uri uri = data.getData();
+        // Decode di thread background — foto galeri bisa besar (MB-an)
+        // dan decode di UI thread akan membuat daftar tersendat.
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final boolean ok = savePickedAvatar(pid, uri);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (ok) {
+                            Toast.makeText(MainActivity.this,
+                                    "Avatar Akun Muse " + pid + " diganti",
+                                    Toast.LENGTH_SHORT).show();
+                            buildProfileCards();
+                        } else {
+                            Toast.makeText(MainActivity.this,
+                                    "Gambar tidak bisa dipakai",
+                                    Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    /**
+     * Baca gambar dari Uri, center-crop kotak, downscale maks 128px,
+     * simpan sebagai avatar profil. False bila apa pun gagal (file
+     * bukan gambar, decode gagal, simpan gagal) — tidak pernah crash.
+     */
+    private boolean savePickedAvatar(int profileId, Uri uri) {
+        Bitmap decoded = null;
+        Bitmap cropped = null;
+        Bitmap scaled = null;
+        try {
+            InputStream in = getContentResolver().openInputStream(uri);
+            if (in == null) return false;
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeStream(in, null, bounds);
+            try { in.close(); } catch (Exception ignored) {}
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return false;
+            InputStream in2 = getContentResolver().openInputStream(uri);
+            if (in2 == null) return false;
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inSampleSize = AvatarPick.sampleSizeFor(
+                    bounds.outWidth, bounds.outHeight, 1024);
+            o.inPreferredConfig = Bitmap.Config.RGB_565;
+            decoded = BitmapFactory.decodeStream(in2, null, o);
+            try { in2.close(); } catch (Exception ignored) {}
+            if (decoded == null || decoded.isRecycled()) return false;
+            // Center-crop kotak dari tengah gambar.
+            int side = Math.min(decoded.getWidth(), decoded.getHeight());
+            int x = (decoded.getWidth() - side) / 2;
+            int y = (decoded.getHeight() - side) / 2;
+            cropped = Bitmap.createBitmap(decoded, x, y, side, side);
+            if (cropped == null) return false;
+            if (side > ProfileAvatar.MAX_PX) {
+                scaled = Bitmap.createScaledBitmap(cropped,
+                        ProfileAvatar.MAX_PX, ProfileAvatar.MAX_PX, true);
+                if (scaled == null) return false;
+            } else {
+                scaled = cropped;
+                cropped = null; // jangan recycle bitmap yang dipakai.
+            }
+            if (!ProfileAvatar.saveAvatar(this, profileId, scaled)) return false;
+            prefs(profileId).edit()
+                    .putBoolean(KEY_AVATAR_MANUAL, true)
+                    .remove(KEY_AVATAR_URL)
+                    .apply();
+            return true;
+        } catch (Exception e) {
+            return false;
+        } catch (OutOfMemoryError e) {
+            return false;
+        } finally {
+            if (decoded != null && !decoded.isRecycled()) decoded.recycle();
+            if (cropped != null && !cropped.isRecycled()) cropped.recycle();
+            if (scaled != null && scaled != cropped && !scaled.isRecycled()) {
+                scaled.recycle();
+            }
+        }
     }
 
     private int dp(int v) {

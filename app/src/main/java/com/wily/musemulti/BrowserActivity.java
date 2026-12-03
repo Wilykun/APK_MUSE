@@ -101,6 +101,17 @@ import java.util.Map;
  * diunduh / file rusak, tampilan tetap logo "M". Logout/reset/hapus akun
  * menghapus file avatar. DOM avatar muse.ai BELUM terverifikasi di
  * perangkat nyata (curl ditolak 403) — selector adalah asumsi terbaik.
+ * v1.9 (BUKTI HP Wily, screenshot 4 Des 2026 05:16-05:17 WIB): avatar
+ * v1.8 GAGAL — tetap kotak "M1" walau sudah login. AVATAR_JS diperluas
+ * (dua tahap: area profil dulu baru semua img; host avatar umum;
+ * background-image semua elemen kandidat; ulang 1/3/5 detik) + avatar
+ * MANUAL (dipilih pengguna lewat ketuk avatar di kartu profil,
+ * diprioritaskan: fetch otomatis dilewati bila flag manual menyala).
+ * UPTIME DIHAPUS dari bar bawah (permintaan Wily — uptime hanya di kartu
+ * halaman awal). Tombol TEMA ditambahkan di toolbar (kiri hamburger).
+ * Halaman web ikut GELAP saat MALAM (best-effort: setForceDark bila
+ * tersedia + injeksi CSS invert, dipasang ulang tiap halaman selesai
+ * dimuat; tidak crash bila tidak berpengaruh).
  */
 public class BrowserActivity extends Activity {
 
@@ -144,20 +155,17 @@ public class BrowserActivity extends Activity {
     // v1.8: foto avatar akun di toolbar (40x40) — tampil gantikan logo
     // "M" bila sudah login dan file avatar ada; logo "M" bila belum login.
     private ImageView toolbarLogoImg;
+    // v1.9: tombol tema di toolbar browser (kiri hamburger) — ikon vector
+    // sama seperti di home, siklus SYSTEM -> MALAM -> SIANG -> SYSTEM.
+    private ImageButton toolbarThemeBtn;
     private TextView bottomStatus;
-    // v1.6: avatar + uptime login realtime di bar status bawah (hanya
-    // tampil saat profil SUDAH LOGIN; GONE saat belum login).
+    // v1.6: avatar profil di bar status bawah (hanya tampil saat profil
+    // SUDAH LOGIN; GONE saat belum login). v1.9: UPTIME DIHAPUS dari bar
+    // ini (permintaan Wily — uptime hanya di kartu halaman awal), jadi
+    // tidak ada lagi bottomUptime / uptimeHandler / startUptimeTimer.
     private TextView bottomAvatar;
     // v1.8: foto avatar akun di bar bawah (28x28), gantikan kotak "M<n>".
     private ImageView bottomAvatarImg;
-    private TextView bottomUptime;
-    private android.os.Handler uptimeHandler = new android.os.Handler();
-    private final Runnable uptimeRunnable = new Runnable() {
-        @Override public void run() {
-            updateBottomUptime();
-            uptimeHandler.postDelayed(this, 1000);
-        }
-    };
     // v1.7: tampilan error koneksi di dalam WebView + flag gagal muat.
     // pageLoadFailed=true berarti halaman terakhir GAGAL dimuat — status
     // login dan timer uptime TIDAK BOLEH tampil selama flag ini true.
@@ -178,19 +186,25 @@ public class BrowserActivity extends Activity {
             loadCurrentProfileUrl();
         }
     };
-    // v1.8: avatar akun Muse asli (permintaan Wily, 4 Des 2026 ~04:42 WIB).
-    // Sebelum login avatar tetap logo "M"; sesudah login avatar berubah
-    // jadi foto akun Muse pengguna, diambil realtime dari halaman muse.ai.
-    // AVATAR_JS HANYA mencari URL gambar avatar (satu string) — TIDAK
-    // membaca isi chat/pesan/data lain. Cara kerja: pindai semua <img>,
-    // beri skor dari alt/class/src (kata "avatar"/"profile") dan tombol
-    // profil pembungkusnya; gambar kecil (<24px, mis. ikon/spinner)
-    // diabaikan; kalau tidak ada <img> yang lolos, cari elemen ber-class
-    // avatar yang memakai background-image. Kembalikan URL terbaik atau
-    // string kosong. DOM muse.ai BELUM terverifikasi di perangkat nyata
-    // (curl ditolak 403), jadi selector ini ASUMSI terbaik — kalau tidak
-    // ada yang cocok, avatar tetap logo "M" (fallback aman).
-    // Ditulis ES5 tanpa regex/closest() supaya jalan di WebView lama.
+    // v1.9: AVATAR_JS DIPERLUAS — bukti HP Wily (screenshot 4 Des 2026
+    // 05:16 WIB, v1.8): avatar tetap kotak "M1" walau sudah login; selector
+    // v1.8 tidak kena DOM muse.ai yang sebenarnya. Perbaikan:
+    //  - DUA TAHAP: tahap 1 hanya <img> di AREA PROFIL (header/nav/aside/
+    //    menu profil) — avatar karakter AI di dalam chat (yang juga bisa
+    //    ber-class "avatar") TIDAK BOLEH menang atas avatar akun; tahap 2
+    //    baru memindai semua <img> bila tahap 1 kosong.
+    //  - Host avatar umum ikut dinilai (lh3.googleusercontent.com,
+    //    graph.facebook.com, platform-lookaside, fbcdn, avatars.github,
+    //    pravatar) + path mengandung avatar/profile/profile-pic.
+    //  - Background-image dipindai di SEMUA elemen kandidat (bukan cuma
+    //    class avatar): inline style background-image, class avatar/
+    //    profile, atau elemen di area profil — dua tahap juga.
+    //  - Gambar <24px tetap diabaikan; img yang belum selesai load
+    //    (naturalWidth 0) tetap dipertimbangkan (lazy-load).
+    //  - Dijalankan ULANG 1/3/5 detik sesudah load (scheduleAvatarRetries)
+    //    karena avatar bisa lazy-load sesudah halaman selesai.
+    //  Tetap: HANYA URL gambar yang diambil — isi chat/pesan TIDAK dibaca.
+    //  Ditulis ES5 tanpa regex/closest() supaya jalan di WebView lama.
     // (Penanda awal/akhir untuk tes Node: AVATAR_JS_BEGIN / AVATAR_JS_END)
     private static final String AVATAR_JS =
             // AVATAR_JS_BEGIN
@@ -198,22 +212,65 @@ public class BrowserActivity extends Activity {
             + "function clsOf(el){var c=el.className;if(!c)return '';if(typeof c==='string')return c;if(c.baseVal)return c.baseVal;return '';}"
             + "function attrOf(el,n){try{return el.getAttribute?((el.getAttribute(n))||''):'';}catch(e){return '';}}"
             + "function bgUrl(el){var bg='';try{bg=window.getComputedStyle(el).backgroundImage||'';}catch(e){return '';}var i=bg.indexOf('url(');if(i<0)return '';var j=bg.indexOf(')',i+4);if(j<0)return '';var u=bg.substring(i+4,j).trim();var q=String.fromCharCode(34);var sq=String.fromCharCode(39);if(u.charAt(0)===q||u.charAt(0)===sq){u=u.substring(1,u.length-1);}return u;}"
-            + "function scoreOf(im){var s=0;var alt=(im.alt||'').toLowerCase();var cls=clsOf(im).toLowerCase();var src=(im.currentSrc||im.src||'').toLowerCase();if(alt.indexOf('avatar')>=0||alt.indexOf('profile')>=0||alt.indexOf('profil')>=0)s+=3;if(cls.indexOf('avatar')>=0)s+=3;if(src.indexOf('avatar')>=0)s+=2;if(src.indexOf('profile-pic')>=0||src.indexOf('profile_pic')>=0)s+=2;var p=im.parentElement;while(p){var tag=(p.tagName||'').toLowerCase();var al=((attrOf(p,'aria-label')||'')+' '+(p.title||'')).toLowerCase();if(tag==='button'||tag==='a'){if(al.indexOf('avatar')>=0||al.indexOf('profile')>=0||al.indexOf('profil')>=0||al.indexOf('account')>=0||al.indexOf('akun')>=0)s+=2;break;}p=p.parentElement;}return s;}"
+            + "function hostOf(u){var m=/^https?:\\/\\/([^\\/:?#]+)/i.exec(u||'');return m?m[1].toLowerCase():'';}"
+            + "function isAvatarHost(h){if(!h)return false;if(h==='lh3.googleusercontent.com'||h==='graph.facebook.com'||h==='platform-lookaside.fbsbx.com'||h==='avatars.githubusercontent.com'||h==='i.pravatar.cc')return true;if(h.indexOf('.fbcdn.net')>=0)return true;if(h.indexOf('cdninstagram.com')>=0)return true;return false;}"
+            + "function inProfileArea(el){var p=el;while(p){var tag=(p.tagName||'').toLowerCase();if(tag==='header'||tag==='nav'||tag==='aside')return true;var al=((attrOf(p,'aria-label')||'')+' '+(p.title||'')).toLowerCase();if(al.indexOf('profile')>=0||al.indexOf('profil')>=0||al.indexOf('account')>=0||al.indexOf('akun')>=0||al.indexOf('avatar')>=0)return true;p=p.parentElement;}return false;}"
+            + "function scoreImg(im){var s=0;var alt=(im.alt||'').toLowerCase();var cls=clsOf(im).toLowerCase();var src=(im.currentSrc||im.src||'').toLowerCase();if(alt.indexOf('avatar')>=0||alt.indexOf('profile')>=0||alt.indexOf('profil')>=0)s+=3;if(cls.indexOf('avatar')>=0)s+=3;if(cls.indexOf('profile')>=0||cls.indexOf('profil')>=0)s+=1;if(src.indexOf('avatar')>=0)s+=2;if(src.indexOf('profile-pic')>=0||src.indexOf('profile_pic')>=0||src.indexOf('profilepic')>=0)s+=2;if(isAvatarHost(hostOf(im.currentSrc||im.src||'')))s+=3;if(inProfileArea(im))s+=2;var p=im.parentElement;while(p){var tag=(p.tagName||'').toLowerCase();var al=((attrOf(p,'aria-label')||'')+' '+(p.title||'')).toLowerCase();if(tag==='button'||tag==='a'){if(al.indexOf('avatar')>=0||al.indexOf('profile')>=0||al.indexOf('profil')>=0||al.indexOf('account')>=0||al.indexOf('akun')>=0)s+=2;break;}p=p.parentElement;}return s;}"
+            + "function scoreBg(el,u){var s=0;var cls=clsOf(el).toLowerCase();var l=(u||'').toLowerCase();if(cls.indexOf('avatar')>=0)s+=3;if(cls.indexOf('profile')>=0||cls.indexOf('profil')>=0)s+=1;if(l.indexOf('avatar')>=0)s+=2;if(l.indexOf('profile-pic')>=0||l.indexOf('profile_pic')>=0||l.indexOf('profilepic')>=0)s+=2;if(isAvatarHost(hostOf(u)))s+=3;if(inProfileArea(el))s+=2;return s;}"
             + "var best='',bestScore=0;"
+            + "function consider(u,s){if(s>bestScore){bestScore=s;best=u;}}"
             + "var imgs=document.querySelectorAll('img');"
-            + "for(var i=0;i<imgs.length;i++){var im=imgs[i];var src=im.currentSrc||im.src||'';if(!src)continue;var w=im.naturalWidth||0;if(w>0&&w<24)continue;var s=scoreOf(im);if(s>bestScore){bestScore=s;best=src;}}"
-            + "if(bestScore<=0){var els=document.querySelectorAll('[class*=avatar],[class*=Avatar]');for(var j=0;j<els.length;j++){var el=els[j];if(el.tagName&&el.tagName.toLowerCase()==='img')continue;var u=bgUrl(el);if(u){best=u;bestScore=3;break;}}}"
+            + "var i,im,src,w,s;"
+            + "for(i=0;i<imgs.length;i++){im=imgs[i];if(!inProfileArea(im))continue;src=im.currentSrc||im.src||'';if(!src)continue;w=im.naturalWidth||0;if(w>0&&w<24)continue;consider(src,scoreImg(im));}"
+            + "if(bestScore<=0){for(i=0;i<imgs.length;i++){im=imgs[i];src=im.currentSrc||im.src||'';if(!src)continue;w=im.naturalWidth||0;if(w>0&&w<24)continue;consider(src,scoreImg(im));}}"
+            + "var els=document.querySelectorAll('*');"
+            + "for(var j=0;j<els.length;j++){var el=els[j];if(el.tagName&&el.tagName.toLowerCase()==='img')continue;var c=clsOf(el).toLowerCase();var st='';try{st=el.getAttribute?((el.getAttribute('style'))||''):'';}catch(e){}var inlineBg=st.toLowerCase().indexOf('background-image')>=0;var cand=c.indexOf('avatar')>=0||c.indexOf('profile')>=0||c.indexOf('profil')>=0||inlineBg;if(!cand&&!inProfileArea(el))continue;var u=bgUrl(el);if(!u)continue;s=scoreBg(el,u);if(bestScore<=0||inProfileArea(el))consider(u,s);}"
             + "return bestScore>0?best:'';"
             + "})()";
             // AVATAR_JS_END
+    // v1.9: DARK MODE HALAMAN WEB — injeksi CSS saat MALAM (best-effort).
+    // filter invert pada html + invert balik pada img/video/canvas dan
+    // elemen ber-background-image, supaya foto/gambar tetap normal
+    // sementara teks + latar halaman jadi gelap. Dipasang ulang tiap
+    // halaman selesai dimuat (halaman baru = DOM baru). ID unik
+    // 'muse-multi-dark' mencegah injeksi ganda. Bila di HP Wily tidak
+    // berpengaruh, halaman tetap seperti bawaan situs — tidak crash,
+    // tidak ada error. (Penanda untuk tes Node: DARK_MODE_JS_BEGIN/END)
+    private static final String DARK_MODE_JS =
+            // DARK_MODE_JS_BEGIN
+            "(function(){if(document.getElementById('muse-multi-dark'))return;"
+            + "var s=document.createElement('style');s.id='muse-multi-dark';"
+            + "s.textContent='html{filter:invert(1) hue-rotate(180deg) !important;"
+            + "background:#0B1210 !important}"
+            + "img,video,canvas,[style*=\"background-image\"]"
+            + "{filter:invert(1) hue-rotate(180deg) !important}';"
+            + "(document.head||document.documentElement).appendChild(s);})()";
+            // DARK_MODE_JS_END
     // v1.8: unduhan avatar sedang berjalan (cegah fetch ganda) + cache
-    // bitmap avatar bar bawah (updateBottomUptime jalan tiap 1 detik —
-    // decode PNG tiap detik akan boros, jadi bitmap di-cache dan hanya
+    // bitmap avatar bar bawah (avatar dibaca tiap update toolbar —
+    // decode PNG tiap kali akan boros, jadi bitmap di-cache dan hanya
     // di-decode ulang bila file berubah).
     private boolean avatarFetching = false;
     private Bitmap cachedAvatarBitmap = null;
     private int cachedAvatarPid = -1;
     private long cachedAvatarMod = -1;
+    // v1.9: avatar bisa lazy-load sesudah halaman selesai — pindai ulang
+    // 1/3/5 detik sesudah load bila avatar belum ketemu. Dibatalkan saat
+    // pindah halaman/profil atau activity dihancurkan.
+    private android.os.Handler avatarRetryHandler = new android.os.Handler();
+    private final Runnable avatarRetryRunnable = new Runnable() {
+        @Override public void run() {
+            if (webView == null || isFinishing() || isDestroyed()) return;
+            if (prefs(profileId).getBoolean(MainActivity.KEY_AVATAR_MANUAL, false)) return;
+            if (ProfileAvatar.hasAvatar(BrowserActivity.this, profileId)) return;
+            if (!LoginStatus.isProfileLoggedIn(
+                    prefs(profileId).getString(MainActivity.KEY_COOKIES, ""),
+                    prefs(profileId).getBoolean(MainActivity.KEY_LOGIN_CONFIRMED, false))) {
+                return;
+            }
+            fetchAccountAvatar();
+        }
+    };
     private boolean switching = false;
 
     @Override
@@ -293,6 +350,30 @@ public class BrowserActivity extends Activity {
         titleCol.addView(toolbarSub);
         toolbar.addView(titleCol);
         updateToolbar();
+
+        // v1.9: tombol TEMA di toolbar browser, pojok kanan atas, di KIRI
+        // tombol hamburger — ikon vector sama seperti di home (bulan /
+        // matahari / otomatis), siklus SYSTEM -> MALAM -> SIANG -> SYSTEM,
+        // tersimpan di KEY_THEME yang sama. 40dp supaya muat berdampingan
+        // dengan hamburger 48dp di layar HP sempit.
+        ImageButton themeBtn = new ImageButton(this);
+        themeBtn.setImageResource(themeIconRes());
+        themeBtn.setColorFilter(GREEN);
+        GradientDrawable themeBtnBg = new GradientDrawable();
+        themeBtnBg.setColor(TOOLBAR_BG);
+        themeBtnBg.setStroke(dp(2), GREEN);
+        themeBtnBg.setCornerRadius(0);
+        themeBtn.setBackground(themeBtnBg);
+        themeBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
+        LinearLayout.LayoutParams themeBtnLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+        themeBtnLp.setMargins(dp(8), 0, 0, 0);
+        themeBtn.setLayoutParams(themeBtnLp);
+        themeBtn.setContentDescription("Tema: " + themeMode());
+        themeBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { cycleTheme(); }
+        });
+        toolbarThemeBtn = themeBtn;
+        toolbar.addView(themeBtn);
 
         // v1.5: SATU tombol hamburger (3 garis) di pojok kanan atas toolbar.
         // Menggantikan tombol SELESAI di toolbar + tombol melayang AKUN
@@ -392,17 +473,8 @@ public class BrowserActivity extends Activity {
         bottomStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
         bottomBar.addView(bottomStatus, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        bottomUptime = new TextView(this);
-        bottomUptime.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        bottomUptime.setTextSize(11);
-        bottomUptime.setTextColor(GREEN);
-        bottomUptime.setSingleLine(true);
-        bottomUptime.setVisibility(View.GONE);
-        LinearLayout.LayoutParams upLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        upLp.setMargins(dp(8), 0, 0, 0);
-        bottomUptime.setLayoutParams(upLp);
-        bottomBar.addView(bottomUptime);
+        // v1.9: uptime "LOGIN HH:MM:SS" DIHAPUS dari bar bawah (permintaan
+        // Wily — uptime hanya tampil di kartu profil halaman awal).
         col.addView(bottomBar);
 
         root.addView(col, new FrameLayout.LayoutParams(
@@ -505,6 +577,12 @@ public class BrowserActivity extends Activity {
 
     private void updateThemeIcon() {
         updateThemeMenuItem();
+        // v1.9: ikon tombol tema di toolbar ikut mode aktif.
+        if (toolbarThemeBtn != null) {
+            toolbarThemeBtn.setImageResource(themeIconRes());
+            toolbarThemeBtn.setColorFilter(GREEN);
+            toolbarThemeBtn.setContentDescription("Tema: " + themeMode());
+        }
     }
 
     private void updateThemeMenuItem() {
@@ -575,41 +653,42 @@ public class BrowserActivity extends Activity {
                 bottomStatus.setCompoundDrawablePadding(dp(6));
             }
         }
-        // v1.6: avatar + uptime ikut status login terbaru (dipanggil juga
+        // v1.6: avatar ikut status login terbaru (dipanggil juga
         // dari checkPageLoginStatus setiap kali flag berubah).
-        updateBottomUptime();
+        // v1.9: HANYA avatar — uptime sudah dihapus dari bar bawah.
+        updateBottomAvatar();
     }
 
-    /** v1.6: avatar + uptime login realtime di bar status bawah.
+    /** v1.6: avatar profil di bar status bawah.
      *  Hanya tampil saat profil SUDAH LOGIN (flag halaman DAN cookie
      *  token, sinyal yang sama dengan status kartu). Saat BELUM login
-     *  keduanya GONE — tidak pernah tampil 00:00:00. Dihitung dari
-     *  KEY_LOGIN_SINCE yang sama dengan timer kartu profil.
-     *  v1.7: saat halaman GAGAL dimuat (pageLoadFailed) keduanya JUGA
-     *  GONE — timer tidak boleh berjalan dan aplikasi tidak boleh
-     *  mengklaim login saat halaman tidak termuat sama sekali. */
-    private void updateBottomUptime() {
-        if (bottomAvatar == null || bottomUptime == null) return;
+     *  GONE — bar bawah tetap "M<n> • muse.ai • BELUM LOGIN".
+     *  v1.7: saat halaman GAGAL dimuat (pageLoadFailed) avatar JUGA
+     *  GONE — aplikasi tidak boleh mengklaim login saat halaman tidak
+     *  termuat sama sekali.
+     *  v1.9: uptime "LOGIN HH:MM:SS" DIHAPUS dari bar ini (permintaan
+     *  Wily) — uptime hanya tampil di kartu profil halaman awal.
+     *  Bar bawah kini hanya: avatar + "M<n> • muse.ai • SESI TERSIMPAN
+     *  (n)" saat sukses, atau "... • TIDAK ADA KONEKSI" saat gagal. */
+    private void updateBottomAvatar() {
+        if (bottomAvatar == null) return;
         if (pageLoadFailed) {
             bottomAvatar.setVisibility(View.GONE);
             if (bottomAvatarImg != null) {
                 bottomAvatarImg.setImageBitmap(null);
                 bottomAvatarImg.setVisibility(View.GONE);
             }
-            bottomUptime.setVisibility(View.GONE);
             return;
         }
         boolean logged = LoginStatus.isProfileLoggedIn(
                 prefs(profileId).getString(MainActivity.KEY_COOKIES, ""),
                 prefs(profileId).getBoolean(MainActivity.KEY_LOGIN_CONFIRMED, false));
-        long since = prefs(profileId).getLong(MainActivity.KEY_LOGIN_SINCE, 0);
-        if (!logged || since <= 0) {
+        if (!logged) {
             bottomAvatar.setVisibility(View.GONE);
             if (bottomAvatarImg != null) {
                 bottomAvatarImg.setImageBitmap(null);
                 bottomAvatarImg.setVisibility(View.GONE);
             }
-            bottomUptime.setVisibility(View.GONE);
             return;
         }
         // v1.8: foto avatar bila ada, kotak "M<n>" bila tidak ada.
@@ -626,8 +705,6 @@ public class BrowserActivity extends Activity {
             bottomAvatar.setText("M" + profileId);
             bottomAvatar.setVisibility(View.VISIBLE);
         }
-        bottomUptime.setVisibility(View.VISIBLE);
-        bottomUptime.setText("LOGIN " + formatElapsed(System.currentTimeMillis() - since));
     }
 
     /** v1.8: pilih foto avatar atau logo "M" untuk toolbar. */
@@ -651,8 +728,8 @@ public class BrowserActivity extends Activity {
 
     /**
      * v1.8: bitmap avatar dari file lokal, di-cache berdasarkan profil +
-     * waktu modifikasi file. updateBottomUptime jalan tiap 1 detik, jadi
-     * decode PNG tiap detik akan boros — cache ini membuat decode hanya
+     * waktu modifikasi file. Avatar dibaca tiap update toolbar, jadi
+     * decode PNG tiap kali akan boros — cache ini membuat decode hanya
      * terjadi sekali sampai file avatar berubah (diunduh ulang / dihapus).
      * Bitmap lama TIDAK di-recycle di sini: ImageView masih bisa
      * menampilkannya, dan GC yang membebaskannya (file <= 128px, kecil).
@@ -684,22 +761,6 @@ public class BrowserActivity extends Activity {
         cachedAvatarMod = -1;
     }
 
-    /** Timer uptime: update HANYA teks uptime tiap 1 detik.
-     *  v1.7: tidak dinyalakan saat halaman gagal dimuat. */
-    private void startUptimeTimer() {
-        uptimeHandler.removeCallbacks(uptimeRunnable);
-        if (pageLoadFailed) {
-            updateBottomUptime();
-            return;
-        }
-        updateBottomUptime();
-        uptimeHandler.postDelayed(uptimeRunnable, 1000);
-    }
-
-    private void stopUptimeTimer() {
-        uptimeHandler.removeCallbacks(uptimeRunnable);
-    }
-
     private void setupWebView() {
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
@@ -709,6 +770,15 @@ public class BrowserActivity extends Activity {
         s.setAllowContentAccess(true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+        }
+        // v1.9: halaman web ikut GELAP saat tema MALAM (best-effort).
+        // setForceDark (API 29+) membuat Chromium menggelapkan konten
+        // web secara native — aman untuk layout. Ditambah injeksi CSS
+        // invert di onPageFinished (applyDarkModeToPage). Bila tidak
+        // berpengaruh di HP pengguna, halaman tetap seperti bawaan situs.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            s.setForceDark(isDarkTheme()
+                    ? WebSettings.FORCE_DARK_ON : WebSettings.FORCE_DARK_OFF);
         }
         defaultUa = s.getUserAgentString();
 
@@ -733,6 +803,8 @@ public class BrowserActivity extends Activity {
                 // akan ditampilkan ulang oleh onReceivedError).
                 pageLoadFailed = false;
                 hideErrorView();
+                // v1.9: batalkan retry avatar halaman sebelumnya.
+                avatarRetryHandler.removeCallbacks(avatarRetryRunnable);
                 updateToolbar();
             }
 
@@ -750,7 +822,12 @@ public class BrowserActivity extends Activity {
                             .putLong(MainActivity.KEY_LAST_OPENED, System.currentTimeMillis())
                             .apply();
                     saveCookies(profileId);
+                    // v1.9: halaman web ikut gelap saat tema MALAM.
+                    applyDarkModeToPage();
                     checkPageLoginStatus();
+                    // v1.9: avatar bisa lazy-load — pindai ulang 1/3/5
+                    // detik sesudah load bila belum ketemu.
+                    scheduleAvatarRetries();
                 }
             }
 
@@ -788,7 +865,6 @@ public class BrowserActivity extends Activity {
                 pageLoadFailed = true;
                 retryHandler.removeCallbacks(retryRunnable);
                 updateToolbar();
-                stopUptimeTimer();
                 showError("GAGAL MEMUAT",
                         "muse.ai tidak dapat dimuat (server mengembalikan error "
                                 + code + "). Coba lagi.");
@@ -830,7 +906,6 @@ public class BrowserActivity extends Activity {
             pageLoadFailed = true;
             retryHandler.removeCallbacks(retryRunnable);
             updateToolbar();
-            stopUptimeTimer();
             showError("TIDAK ADA KONEKSI", "muse.ai tidak dapat dimuat, coba lagi.");
             return;
         }
@@ -850,7 +925,6 @@ public class BrowserActivity extends Activity {
         pageLoadFailed = true;
         retryHandler.removeCallbacks(retryRunnable);
         updateToolbar();
-        stopUptimeTimer();
         boolean retryable = errorCode == WebViewClient.ERROR_HOST_LOOKUP
                 || errorCode == WebViewClient.ERROR_CONNECT
                 || errorCode == WebViewClient.ERROR_TIMEOUT
@@ -1109,13 +1183,47 @@ public class BrowserActivity extends Activity {
                 } else {
                     e.remove(MainActivity.KEY_LOGIN_SINCE).apply();
                     // v1.8: logout — hapus avatar, kembali ke logo "M".
+                    // v1.9: hapus juga flag avatar manual.
                     ProfileAvatar.deleteAvatar(BrowserActivity.this, profileId);
-                    prefs(profileId).edit().remove(MainActivity.KEY_AVATAR_URL).apply();
+                    prefs(profileId).edit().remove(MainActivity.KEY_AVATAR_URL)
+                            .remove(MainActivity.KEY_AVATAR_MANUAL).apply();
                     invalidateAvatarCache();
                 }
                 updateToolbar();
             }
         });
+    }
+
+    /**
+     * v1.9: halaman web ikut GELAP saat tema MALAM (best-effort, bersama
+     * setForceDark di setupWebView). Injeksi CSS invert dipasang ulang
+     * tiap halaman selesai dimuat. Bila tidak berpengaruh di HP pengguna,
+     * halaman tetap seperti bawaan situs — tidak crash, tidak ada error.
+     * Hanya dijalankan saat tema gelap; saat tema terang tidak ada yang
+     * diinjeksikan (dan recreate() saat ganti tema membangun WebView baru
+     * tanpa style lama).
+     */
+    private void applyDarkModeToPage() {
+        if (webView == null || !isDarkTheme()) return;
+        try {
+            webView.evaluateJavascript(DARK_MODE_JS, null);
+        } catch (Exception ignored) {
+            // WebView belum siap — halaman tetap seperti bawaan situs.
+        }
+    }
+
+    /**
+     * v1.9: pindai ulang avatar 1/3/5 detik sesudah halaman selesai
+     * dimuat — avatar akun bisa lazy-load (muncul belakangan) sehingga
+     * pindaian pertama saat onPageFinished belum menemukannya (inilah
+     * yang diduga terjadi pada v1.8 di HP Wily). Runnable-nya sendiri
+     * berhenti bila avatar sudah ada / avatar manual / sudah logout.
+     */
+    private void scheduleAvatarRetries() {
+        avatarRetryHandler.removeCallbacks(avatarRetryRunnable);
+        avatarRetryHandler.postDelayed(avatarRetryRunnable, 1000);
+        avatarRetryHandler.postDelayed(avatarRetryRunnable, 3000);
+        avatarRetryHandler.postDelayed(avatarRetryRunnable, 5000);
     }
 
     /**
@@ -1126,9 +1234,13 @@ public class BrowserActivity extends Activity {
      * ada, unduhan dilewati (tidak buang kuota tiap load). Kalau URL
      * tidak ketemu / tidak valid, diam saja — avatar tetap logo "M".
      * Hanya URL gambar yang diambil; isi chat/pesan TIDAK dibaca.
+     * v1.9: DILEWATI bila avatar profil ini DIPILIH MANUAL — foto
+     * pilihan pengguna lebih diutamakan dan tidak boleh tertimpa hasil
+     * deteksi otomatis.
      */
     private void fetchAccountAvatar() {
         if (webView == null || avatarFetching) return;
+        if (prefs(profileId).getBoolean(MainActivity.KEY_AVATAR_MANUAL, false)) return;
         // Tangkap id profil SEKARANG — callback JavaScript bisa datang
         // sesudah pengguna pindah profil; URL avatar harus disimpan
         // untuk profil yang halamannya dipindai, bukan profil yang aktif
@@ -1202,6 +1314,9 @@ public class BrowserActivity extends Activity {
                     if (conn != null) conn.disconnect();
                 }
                 if (bmp == null) return;
+                // v1.9: jangan timpa avatar MANUAL — pengguna bisa saja
+                // memilih foto saat unduhan otomatis sedang berjalan.
+                if (prefs(pid).getBoolean(MainActivity.KEY_AVATAR_MANUAL, false)) return;
                 final boolean saved = ProfileAvatar.saveAvatar(
                         BrowserActivity.this, pid, bmp);
                 bmp.recycle();
@@ -1320,6 +1435,8 @@ public class BrowserActivity extends Activity {
     private void switchProfile(final int targetId) {
         if (switching || targetId == profileId) return;
         switching = true;
+        // v1.9: batalkan retry avatar profil lama.
+        avatarRetryHandler.removeCallbacks(avatarRetryRunnable);
         loadRetryCount = 0; // profil baru = hitungan retry baru.
         Toast.makeText(this, "Menyimpan sesi " + profileName + "...", Toast.LENGTH_SHORT).show();
         saveCookies(profileId);
@@ -1525,7 +1642,6 @@ public class BrowserActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
-        stopUptimeTimer();
         saveCookies(profileId);
         if (webView != null) webView.onPause();
     }
@@ -1538,8 +1654,6 @@ public class BrowserActivity extends Activity {
             return;
         }
         if (webView != null) webView.onResume();
-        // v1.6: nyalakan lagi timer uptime saat kembali ke browser.
-        startUptimeTimer();
     }
 
     @Override
@@ -1572,7 +1686,7 @@ public class BrowserActivity extends Activity {
     @Override
     protected void onDestroy() {
         pickerTimerHandler.removeCallbacks(pickerTimerRunnable);
-        uptimeHandler.removeCallbacks(uptimeRunnable);
+        avatarRetryHandler.removeCallbacks(avatarRetryRunnable);
         retryHandler.removeCallbacks(retryRunnable);
         if (webView != null) {
             webView.destroy();

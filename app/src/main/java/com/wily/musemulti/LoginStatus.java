@@ -172,6 +172,23 @@ public final class LoginStatus {
         return n;
     }
 
+    /**
+     * v1.9: jumlah SEMUA cookie tersimpan (apa pun namanya, termasuk
+     * cookie anonim situs) — dipakai seksi STATISTIK halaman awal
+     * ("Total Cookie"). Berbeda dengan authCookieCount yang hanya
+     * menghitung cookie penanda login bernilai token ("Token Muse").
+     * Keduanya angka nyata dari data lokal, bukan contoh.
+     */
+    public static int totalCookieCount(String stored) {
+        if (stored == null || stored.trim().isEmpty()) return 0;
+        int n = 0;
+        for (String part : stored.split(";")) {
+            String t = part.trim();
+            if (!t.isEmpty() && t.indexOf('=') > 0) n++;
+        }
+        return n;
+    }
+
     /** True hanya kalau ada minimal satu cookie penanda login bernilai token. */
     public static boolean isLoggedIn(String stored) {
         return authCookieCount(stored) > 0;

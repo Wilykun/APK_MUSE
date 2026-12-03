@@ -25,7 +25,7 @@ $BT/aapt2 link -o $BUILD_DIR/app-unaligned.apk \
   --java $BUILD_DIR/gen \
   --auto-add-overlay \
   --min-sdk-version 21 --target-sdk-version 28 \
-  --version-code 9 --version-name 1.8 \
+  --version-code 10 --version-name 1.9 \
   $BUILD_DIR/compiled.zip
 
 echo "== 3. javac (Java 8 target, android.jar API 34) =="
@@ -65,11 +65,11 @@ fi
 source $ROOT/keystore/keystore-pass.env
 $BT/apksigner sign --ks "$KS" --ks-pass "pass:$KS_PASS" --key-pass "pass:$KEY_PASS" \
   --ks-key-alias musemulti \
-  --out $ROOT/output/Muse-Multi-v1.8-release.apk $BUILD_DIR/app-aligned.apk
+  --out $ROOT/output/Muse-Multi-v1.9-release.apk $BUILD_DIR/app-aligned.apk
 
 echo "== 8. verifikasi =="
-$BT/apksigner verify --verbose --print-certs $ROOT/output/Muse-Multi-v1.8-release.apk
-$BT/aapt2 dump badging $ROOT/output/Muse-Multi-v1.8-release.apk
+$BT/apksigner verify --verbose --print-certs $ROOT/output/Muse-Multi-v1.9-release.apk
+$BT/aapt2 dump badging $ROOT/output/Muse-Multi-v1.9-release.apk
 ls -lh $ROOT/output/
-sha256sum $ROOT/output/Muse-Multi-v1.8-release.apk
+sha256sum $ROOT/output/Muse-Multi-v1.9-release.apk
 echo "BUILD OK"
