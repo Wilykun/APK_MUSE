@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -21,11 +22,17 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.ScrollView;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -43,36 +50,74 @@ import java.util.Map;
  * cache WebView TIDAK bisa dipisah per profil oleh API Android, jadi semuanya
  * dibersihkan saat pindah profil (lihat README). Sesi login Muse sendiri
  * berbasis cookie, jadi swap cookie sudah cukup untuk tetap login per profil.
+ *
+ * v1.5: status login DEFINITIF memakai sinyal halaman
+ * (checkPageLoginStatus): setelah halaman selesai load, JavaScript memeriksa
+ * tombol login yang terlihat (button/a/[role=button] berisi "Log in" /
+ * "Sign in" / "Masuk"). Hanya boolean sudah-login/belum yang dibaca —
+ * TIDAK ada isi chat/pesan yang diambil (bukan scraping, bukan otomasi).
+ * Flag true hanya bila halaman TIDAK menampilkan tombol login DAN ada cookie
+ * penanda login bernilai token. Transisi false->true mencatat waktu login +
+ * riwayat (MainActivity.recordLoginEvent); true->false menghapus timestamp.
+ * Pemilih profil menampilkan SEMUA profil (jumlah dinamis, tanpa batas).
  */
 public class BrowserActivity extends Activity {
 
-    private static final String UA_DESKTOP =
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 " +
-            "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
-
-    private static final int BG = 0xFF0B1210;
-    private static final int TOOLBAR_BG = 0xFF0F1A15;
-    private static final int BORDER = 0xFF2A4A3A;
-    private static final int GREEN = 0xFF4ADE80;
-    private static final int GREEN_DARK = 0xFF16A34A;
-    private static final int TEXT = 0xFFEAFFF3;
-    private static final int MUTED = 0xFF8AA696;
+    // Palet tema v1.5 — field instance supaya bisa ganti MALAM/SIANG/SYSTEM
+    // (MALAM = palet pixel lama; SIANG = terang). Diisi resolveTheme().
+    private int BG;
+    private int TOOLBAR_BG;
+    private int BORDER;
+    private int GREEN;
+    private int GREEN_DARK;
+    private int TEXT;
+    private int MUTED;
+    private int PRIMARY_BTN_TEXT;
+    private boolean appliedDark;
 
     private WebView webView;
     private String defaultUa;
     private int profileId;
     private String profileName;
-    private Button floatBtn;
     private FrameLayout root;
+    // Menu hamburger v1.5: panel turun + overlay penutup + item tema.
+    private LinearLayout menuPanel;
+    private View menuOverlay;
+    private ImageView menuThemeIcon;
+    private TextView menuThemeText;
+    private boolean menuVisible = false;
+    private AlertDialog pickerDialog;
+    // Timer durasi login di dialog pindah profil (update tiap 1 detik).
+    private android.os.Handler pickerTimerHandler = new android.os.Handler();
+    private final java.util.Map<Integer, TextView> pickerTimerViews =
+            new java.util.LinkedHashMap<Integer, TextView>();
+    private final Runnable pickerTimerRunnable = new Runnable() {
+        @Override public void run() {
+            updatePickerTimers();
+            pickerTimerHandler.postDelayed(this, 1000);
+        }
+    };
     private TextView toolbarTitle;
     private TextView toolbarSub;
     private TextView toolbarLogo;
     private TextView bottomStatus;
+    // v1.6: avatar + uptime login realtime di bar status bawah (hanya
+    // tampil saat profil SUDAH LOGIN; GONE saat belum login).
+    private TextView bottomAvatar;
+    private TextView bottomUptime;
+    private android.os.Handler uptimeHandler = new android.os.Handler();
+    private final Runnable uptimeRunnable = new Runnable() {
+        @Override public void run() {
+            updateBottomUptime();
+            uptimeHandler.postDelayed(this, 1000);
+        }
+    };
     private boolean switching = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        resolveTheme();
         profileId = getIntent().getIntExtra("profileId", 1);
         profileName = getIntent().getStringExtra("profileName");
         if (profileName == null) profileName = "Akun Muse " + profileId;
@@ -83,7 +128,7 @@ public class BrowserActivity extends Activity {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
 
-        // Toolbar pixel v1.2: logo M kotak + judul + tombol SELESAI 48dp.
+        // Toolbar pixel v1.2/v1.5: logo M kotak + judul + tombol hamburger 48dp.
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setOrientation(LinearLayout.HORIZONTAL);
         toolbar.setGravity(android.view.Gravity.CENTER_VERTICAL);
@@ -133,31 +178,26 @@ public class BrowserActivity extends Activity {
         toolbar.addView(titleCol);
         updateToolbar();
 
-        Button doneBtn = new Button(this);
-        doneBtn.setText("◀ SELESAI");
-        doneBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        doneBtn.setAllCaps(false);
-        doneBtn.setTextSize(12);
-        doneBtn.setTextColor(GREEN);
-        GradientDrawable doneBg = new GradientDrawable();
-        doneBg.setColor(TOOLBAR_BG);
-        doneBg.setStroke(dp(2), GREEN);
-        doneBg.setCornerRadius(0);
-        doneBtn.setBackground(doneBg);
-        doneBtn.setMinHeight(0);
-        doneBtn.setMinimumHeight(0);
-        LinearLayout.LayoutParams doneLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
-        doneLp.setMargins(dp(10), 0, 0, 0);
-        doneBtn.setLayoutParams(doneLp);
-        doneBtn.setPadding(dp(12), 0, dp(12), 0);
-        doneBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                saveCurrentAndFinish();
-            }
+        // v1.5: SATU tombol hamburger (3 garis) di pojok kanan atas toolbar.
+        // Menggantikan tombol SELESAI di toolbar + tombol melayang AKUN
+        // (keduanya kini jadi item di menu turun). Tidak menutupi konten.
+        ImageButton menuBtn = new ImageButton(this);
+        menuBtn.setImageResource(R.drawable.ic_menu);
+        menuBtn.setColorFilter(GREEN);
+        GradientDrawable menuBtnBg = new GradientDrawable();
+        menuBtnBg.setColor(TOOLBAR_BG);
+        menuBtnBg.setStroke(dp(2), GREEN);
+        menuBtnBg.setCornerRadius(0);
+        menuBtn.setBackground(menuBtnBg);
+        menuBtn.setPadding(dp(12), dp(12), dp(12), dp(12));
+        LinearLayout.LayoutParams menuBtnLp = new LinearLayout.LayoutParams(dp(48), dp(48));
+        menuBtnLp.setMargins(dp(10), 0, 0, 0);
+        menuBtn.setLayoutParams(menuBtnLp);
+        menuBtn.setContentDescription("Menu");
+        menuBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleMenu(); }
         });
-        toolbar.addView(doneBtn);
+        toolbar.addView(menuBtn);
         col.addView(toolbar);
 
         // Garis bawah toolbar: hijau, 2dp, tegas gaya pixel.
@@ -187,6 +227,24 @@ public class BrowserActivity extends Activity {
         bottomBar.setGravity(android.view.Gravity.CENTER_VERTICAL);
         bottomBar.setBackgroundColor(TOOLBAR_BG);
         bottomBar.setPadding(dp(12), dp(8), dp(12), dp(8));
+        // v1.6: avatar profil (kotak M1..Mn, sama seperti di daftar) +
+        // uptime login realtime — keduanya GONE saat belum login, jadi
+        // bar tetap persis seperti v1.5 untuk profil yang belum login.
+        bottomAvatar = new TextView(this);
+        bottomAvatar.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        bottomAvatar.setTextSize(11);
+        bottomAvatar.setTextColor(GREEN);
+        bottomAvatar.setGravity(android.view.Gravity.CENTER);
+        GradientDrawable bottomAvBg = new GradientDrawable();
+        bottomAvBg.setColor(0xFF0F2A1E);
+        bottomAvBg.setStroke(dp(2), GREEN);
+        bottomAvBg.setCornerRadius(0);
+        bottomAvatar.setBackground(bottomAvBg);
+        bottomAvatar.setVisibility(View.GONE);
+        LinearLayout.LayoutParams avLp = new LinearLayout.LayoutParams(dp(28), dp(28));
+        avLp.setMargins(0, 0, dp(8), 0);
+        bottomAvatar.setLayoutParams(avLp);
+        bottomBar.addView(bottomAvatar);
         bottomStatus = new TextView(this);
         bottomStatus.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         bottomStatus.setTextSize(11);
@@ -194,41 +252,54 @@ public class BrowserActivity extends Activity {
         bottomStatus.setSingleLine(true);
         bottomStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
         bottomBar.addView(bottomStatus, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bottomUptime = new TextView(this);
+        bottomUptime.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        bottomUptime.setTextSize(11);
+        bottomUptime.setTextColor(GREEN);
+        bottomUptime.setSingleLine(true);
+        bottomUptime.setVisibility(View.GONE);
+        LinearLayout.LayoutParams upLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        upLp.setMargins(dp(8), 0, 0, 0);
+        bottomUptime.setLayoutParams(upLp);
+        bottomBar.addView(bottomUptime);
         col.addView(bottomBar);
 
         root.addView(col, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // Tombol ganti profil mengambang, gaya pixel: kotak tajam (bukan bulat),
-        // hijau solid, teks hitam tebal, bayangan halus via elevation.
-        // Kecil 48dp, bisa digeser. Posisi default: kanan atas, di bawah toolbar
-        // (bukan kanan bawah, supaya tidak menutupi tombol kirim di muse.ai).
-        floatBtn = new Button(this);
-        floatBtn.setText("⇄ AKUN");
-        floatBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        floatBtn.setAllCaps(false);
-        floatBtn.setTextSize(13);
-        floatBtn.setTextColor(0xFF052E16);
-        GradientDrawable floatBg = new GradientDrawable();
-        floatBg.setColor(GREEN);
-        floatBg.setStroke(dp(2), GREEN_DARK);
-        floatBg.setCornerRadius(0);
-        floatBtn.setBackground(floatBg);
-        floatBtn.setMinHeight(0);
-        floatBtn.setMinimumHeight(0);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            floatBtn.setElevation(dp(4));
-        }
-        FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
-        flp.gravity = android.view.Gravity.TOP | android.view.Gravity.END;
-        flp.topMargin = dp(64);
-        flp.rightMargin = dp(12);
-        floatBtn.setLayoutParams(flp);
-        floatBtn.setPadding(dp(14), 0, dp(14), 0);
-        attachDragAndTap(floatBtn);
-        root.addView(floatBtn);
+        // Menu turun hamburger v1.5 (menggantikan tombol melayang AKUN yang
+        // DIHAPUS — tidak ada lagi tombol melayang yang menutupi konten).
+        // Overlay di bawah toolbar: ketuk di luar panel menutup menu.
+        menuOverlay = new View(this);
+        menuOverlay.setBackgroundColor(0x40000000);
+        menuOverlay.setVisibility(View.GONE);
+        menuOverlay.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { hideMenu(); }
+        });
+        FrameLayout.LayoutParams ovLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        ovLp.topMargin = dp(64);
+        menuOverlay.setLayoutParams(ovLp);
+        root.addView(menuOverlay);
+
+        menuPanel = new LinearLayout(this);
+        menuPanel.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable menuBg = new GradientDrawable();
+        menuBg.setColor(TOOLBAR_BG);
+        menuBg.setStroke(dp(2), GREEN);
+        menuBg.setCornerRadius(0);
+        menuPanel.setBackground(menuBg);
+        menuPanel.setVisibility(View.GONE);
+        FrameLayout.LayoutParams menuLp = new FrameLayout.LayoutParams(
+                dp(248), ViewGroup.LayoutParams.WRAP_CONTENT);
+        menuLp.gravity = android.view.Gravity.TOP | android.view.Gravity.END;
+        menuLp.topMargin = dp(64);
+        menuLp.rightMargin = dp(12);
+        menuPanel.setLayoutParams(menuLp);
+        buildMenuItems();
+        root.addView(menuPanel);
 
         setContentView(root);
 
@@ -246,21 +317,148 @@ public class BrowserActivity extends Activity {
         });
     }
 
+    // ---------- Tema MALAM/SIANG/SYSTEM (v1.5) ----------
+
+    private String themeMode() {
+        return getSharedPreferences(MainActivity.PREF_SETTINGS, MODE_PRIVATE)
+                .getString(MainActivity.KEY_THEME, "system");
+    }
+
+    private boolean isDarkTheme() {
+        String m = themeMode();
+        if ("dark".equals(m)) return true;
+        if ("light".equals(m)) return false;
+        int night = getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK;
+        return night == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private void resolveTheme() {
+        appliedDark = isDarkTheme();
+        if (appliedDark) {
+            BG = 0xFF0B1210; TOOLBAR_BG = 0xFF0F1A15; BORDER = 0xFF2A4A3A;
+            GREEN = 0xFF4ADE80; GREEN_DARK = 0xFF16A34A;
+            TEXT = 0xFFEAFFF3; MUTED = 0xFF8AA696;
+            PRIMARY_BTN_TEXT = 0xFF052E16;
+        } else {
+            BG = 0xFFF2F5F2; TOOLBAR_BG = 0xFFFFFFFF; BORDER = 0xFFC8D8CE;
+            GREEN = 0xFF16A34A; GREEN_DARK = 0xFF15803D;
+            TEXT = 0xFF0F1F16; MUTED = 0xFF4B6355;
+            PRIMARY_BTN_TEXT = 0xFFFFFFFF;
+        }
+    }
+
+    private int themeIconRes() {
+        String m = themeMode();
+        if ("dark".equals(m)) return R.drawable.ic_moon;
+        if ("light".equals(m)) return R.drawable.ic_sun;
+        return R.drawable.ic_auto;
+    }
+
+    private void cycleTheme() {
+        String cur = themeMode();
+        String next = "system".equals(cur) ? "dark"
+                : "dark".equals(cur) ? "light" : "system";
+        getSharedPreferences(MainActivity.PREF_SETTINGS, MODE_PRIVATE)
+                .edit().putString(MainActivity.KEY_THEME, next).apply();
+        recreate();
+    }
+
+    private void updateThemeIcon() {
+        updateThemeMenuItem();
+    }
+
+    private void updateThemeMenuItem() {
+        if (menuThemeIcon != null) {
+            menuThemeIcon.setImageResource(themeIconRes());
+            menuThemeIcon.setColorFilter(GREEN);
+        }
+        if (menuThemeText != null) {
+            menuThemeText.setText("Tema: " + themeModeLabel());
+        }
+    }
+
+    private String themeModeLabel() {
+        String m = themeMode();
+        if ("dark".equals(m)) return "Malam";
+        if ("light".equals(m)) return "Siang";
+        return "System";
+    }
+
+    private android.graphics.drawable.Drawable icon(int resId, int tint) {
+        android.graphics.drawable.Drawable d = getResources().getDrawable(resId);
+        d = d.mutate();
+        d.setTint(tint);
+        d.setBounds(0, 0, dp(20), dp(20));
+        return d;
+    }
+
+    private android.graphics.drawable.Drawable iconSmall(int resId, int tint) {
+        android.graphics.drawable.Drawable d = getResources().getDrawable(resId);
+        d = d.mutate();
+        d.setTint(tint);
+        d.setBounds(0, 0, dp(16), dp(16));
+        return d;
+    }
+
     private void updateToolbar() {
+        updateThemeIcon();
         if (toolbarLogo != null) toolbarLogo.setText("M" + profileId);
         if (toolbarTitle != null) toolbarTitle.setText(profileName);
-        String mode = prefs(profileId).getString(MainActivity.KEY_MODE, "hp");
+        // v1.5: MODE HP/PC dihapus — WebView selalu mode HP.
         if (toolbarSub != null) {
-            toolbarSub.setText("M" + profileId + "  •  muse.ai  •  MODE " + ("pc".equals(mode) ? "PC" : "HP"));
+            toolbarSub.setText("M" + profileId + "  •  muse.ai");
         }
         if (bottomStatus != null) {
             String stored = prefs(profileId).getString(MainActivity.KEY_COOKIES, "");
-            // v1.3: hitung cookie PENANDA LOGIN saja, bukan semua cookie.
-            int c = LoginStatus.authCookieCount(stored);
-            bottomStatus.setText("M" + profileId + "  •  muse.ai  •  MODE "
-                    + ("pc".equals(mode) ? "PC" : "HP") + "  •  "
-                    + (c > 0 ? "■ SESI TERSIMPAN (" + c + ")" : "○ BELUM LOGIN"));
+            boolean confirmed = prefs(profileId).getBoolean(
+                    MainActivity.KEY_LOGIN_CONFIRMED, false);
+            // v1.5: login = flag halaman DAN cookie penanda login bernilai token.
+            int c = LoginStatus.isProfileLoggedIn(stored, confirmed)
+                    ? LoginStatus.authCookieCount(stored) : 0;
+            bottomStatus.setText("M" + profileId + "  •  muse.ai  •  "
+                    + (c > 0 ? "SESI TERSIMPAN (" + c + ")" : "BELUM LOGIN"));
+            bottomStatus.setCompoundDrawablesWithIntrinsicBounds(
+                    iconSmall(c > 0 ? R.drawable.ic_check : R.drawable.ic_circle, GREEN),
+                    null, null, null);
+            bottomStatus.setCompoundDrawablePadding(dp(6));
         }
+        // v1.6: avatar + uptime ikut status login terbaru (dipanggil juga
+        // dari checkPageLoginStatus setiap kali flag berubah).
+        updateBottomUptime();
+    }
+
+    /** v1.6: avatar + uptime login realtime di bar status bawah.
+     *  Hanya tampil saat profil SUDAH LOGIN (flag halaman DAN cookie
+     *  token, sinyal yang sama dengan status kartu). Saat BELUM login
+     *  keduanya GONE — tidak pernah tampil 00:00:00. Dihitung dari
+     *  KEY_LOGIN_SINCE yang sama dengan timer kartu profil. */
+    private void updateBottomUptime() {
+        if (bottomAvatar == null || bottomUptime == null) return;
+        boolean logged = LoginStatus.isProfileLoggedIn(
+                prefs(profileId).getString(MainActivity.KEY_COOKIES, ""),
+                prefs(profileId).getBoolean(MainActivity.KEY_LOGIN_CONFIRMED, false));
+        long since = prefs(profileId).getLong(MainActivity.KEY_LOGIN_SINCE, 0);
+        if (!logged || since <= 0) {
+            bottomAvatar.setVisibility(View.GONE);
+            bottomUptime.setVisibility(View.GONE);
+            return;
+        }
+        bottomAvatar.setText("M" + profileId);
+        bottomAvatar.setVisibility(View.VISIBLE);
+        bottomUptime.setVisibility(View.VISIBLE);
+        bottomUptime.setText("LOGIN " + formatElapsed(System.currentTimeMillis() - since));
+    }
+
+    /** Timer uptime: update HANYA teks uptime tiap 1 detik. */
+    private void startUptimeTimer() {
+        uptimeHandler.removeCallbacks(uptimeRunnable);
+        updateBottomUptime();
+        uptimeHandler.postDelayed(uptimeRunnable, 1000);
+    }
+
+    private void stopUptimeTimer() {
+        uptimeHandler.removeCallbacks(uptimeRunnable);
     }
 
     private void setupWebView() {
@@ -302,25 +500,151 @@ public class BrowserActivity extends Activity {
                             .putLong(MainActivity.KEY_LAST_OPENED, System.currentTimeMillis())
                             .apply();
                     saveCookies(profileId);
+                    checkPageLoginStatus();
                 }
             }
         });
         webView.setWebChromeClient(new WebChromeClient());
     }
 
-    /** Terapkan mode HP/PC profil ini: User-Agent + viewport. */
+    // ---------- Menu hamburger (v1.5) ----------
+
+    private LinearLayout menuItem(int iconRes, String text, View.OnClickListener onClick) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(14), dp(12), dp(14), dp(12));
+        row.setOnClickListener(onClick);
+        ImageView iv = new ImageView(this);
+        iv.setImageResource(iconRes);
+        iv.setColorFilter(GREEN);
+        LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(24), dp(24));
+        ivLp.setMargins(0, 0, dp(12), 0);
+        iv.setLayoutParams(ivLp);
+        row.addView(iv);
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        tv.setTextSize(13);
+        tv.setTextColor(TEXT);
+        tv.setSingleLine(true);
+        tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        row.addView(tv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return row;
+    }
+
+    private View menuDivider() {
+        View v = new View(this);
+        v.setBackgroundColor(BORDER);
+        v.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+        return v;
+    }
+
+    private void buildMenuItems() {
+        menuPanel.removeAllViews();
+        menuPanel.addView(menuItem(R.drawable.ic_back, "SELESAI",
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        hideMenu();
+                        saveCurrentAndFinish();
+                    }
+                }));
+        menuPanel.addView(menuDivider());
+        menuPanel.addView(menuItem(R.drawable.ic_switch, "PINDAH AKUN",
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        hideMenu();
+                        showProfilePicker();
+                    }
+                }));
+        menuPanel.addView(menuDivider());
+        // Item tema: ikon + teks ikut mode aktif (System/Malam/Siang).
+        LinearLayout themeRow = menuItem(themeIconRes(),
+                "Tema: " + themeModeLabel(),
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) { cycleTheme(); }
+                });
+        menuThemeIcon = (ImageView) themeRow.getChildAt(0);
+        menuThemeText = (TextView) themeRow.getChildAt(1);
+        menuPanel.addView(themeRow);
+    }
+
+    private void toggleMenu() {
+        if (menuVisible) hideMenu(); else showMenu();
+    }
+
+    private void showMenu() {
+        if (menuPanel == null) return;
+        updateThemeMenuItem();
+        menuOverlay.setVisibility(View.VISIBLE);
+        menuPanel.setVisibility(View.VISIBLE);
+        menuVisible = true;
+    }
+
+    private void hideMenu() {
+        if (menuPanel == null) return;
+        menuOverlay.setVisibility(View.GONE);
+        menuPanel.setVisibility(View.GONE);
+        menuVisible = false;
+    }
+
+    /**
+     * v1.5 — sinyal login KEDUA dari halaman (bukan nama cookie saja).
+     * Dijalankan tiap halaman selesai load. JavaScript hanya memeriksa
+     * tombol login yang TERLIHAT (button/a/[role=button]/submit berisi
+     * "Log in"/"Sign in"/"Masuk") — isi chat/pesan TIDAK dibaca sama
+     * sekali. Isi halaman chat yang kebetulan mengandung kata "masuk"
+     * tidak ikut terhitung karena yang diperiksa hanya elemen klik,
+     * bukan teks halaman mentah.
+     * Flag true hanya bila halaman TIDAK menampilkan tombol login DAN ada
+     * cookie penanda login bernilai token. Kalau DOM muse.ai ternyata
+     * memakai elemen login yang tidak tertangkap selector ini, flag tetap
+     * false (aman: status tampil BELUM LOGIN, pengguna tetap bisa memakai
+     * WebView seperti biasa).
+     */
+    private void checkPageLoginStatus() {
+        if (webView == null) return;
+        String js = "(function(){var els=document.querySelectorAll('button,a,[role=button],input[type=submit]');"
+                + "for(var i=0;i<els.length;i++){var t=((els[i].innerText||els[i].value||'').toLowerCase()).trim();"
+                + "if(/log\\s*in|sign\\s*in|^masuk$/.test(t))return '0';}return '1';})()";
+        webView.evaluateJavascript(js, new ValueCallback<String>() {
+            @Override
+            public void onReceiveValue(String value) {
+                if (value == null) return;
+                String v = value.replace("\"", "").trim();
+                boolean pageShowsLoggedOut = "0".equals(v);
+                boolean wasConfirmed = prefs(profileId).getBoolean(
+                        MainActivity.KEY_LOGIN_CONFIRMED, false);
+                boolean confirmed = !pageShowsLoggedOut
+                        && LoginStatus.authCookieCount(prefs(profileId)
+                                .getString(MainActivity.KEY_COOKIES, "")) > 0;
+                if (confirmed == wasConfirmed) {
+                    updateToolbar();
+                    return;
+                }
+                SharedPreferences.Editor e = prefs(profileId).edit()
+                        .putBoolean(MainActivity.KEY_LOGIN_CONFIRMED, confirmed);
+                if (confirmed) {
+                    e.putLong(MainActivity.KEY_LOGIN_SINCE, System.currentTimeMillis());
+                    e.apply();
+                    MainActivity.recordLoginEvent(BrowserActivity.this, profileId);
+                } else {
+                    e.remove(MainActivity.KEY_LOGIN_SINCE).apply();
+                }
+                updateToolbar();
+            }
+        });
+    }
+
+    /** v1.5: WebView SELALU mode HP (User-Agent bawaan). Tombol MODE
+     *  dihapus dari kartu atas permintaan Wily ("itu apaan dah"). */
     private void applyMode() {
-        String mode = prefs(profileId).getString(MainActivity.KEY_MODE, "hp");
         WebSettings s = webView.getSettings();
-        if ("pc".equals(mode)) {
-            s.setUserAgentString(UA_DESKTOP);
-            s.setUseWideViewPort(true);
-            s.setLoadWithOverviewMode(true);
-        } else {
-            s.setUserAgentString(defaultUa);
-            s.setUseWideViewPort(true);
-            s.setLoadWithOverviewMode(false);
-        }
+        s.setUserAgentString(defaultUa);
+        s.setUseWideViewPort(true);
+        s.setLoadWithOverviewMode(false);
     }
 
     private SharedPreferences prefs(int id) {
@@ -443,92 +767,154 @@ public class BrowserActivity extends Activity {
 
     private void showProfilePicker() {
         if (switching) return;
-        final String[] items = new String[5];
-        for (int i = 1; i <= 5; i++) {
-            String mark = (i == profileId) ? "  (aktif)" : "";
-            // v1.3: hitung cookie PENANDA LOGIN saja, bukan semua cookie.
-            int c = LoginStatus.authCookieCount(
-                    prefs(i).getString(MainActivity.KEY_COOKIES, ""));
-            items[i - 1] = "Akun Muse " + i + (c > 0 ? " \u2022 " + c + " cookie sesi" : " \u2022 belum login") + mark;
+        // v1.5: tampilkan SEMUA profil (jumlah dinamis, tanpa batas) dengan
+        // waktu login per baris. Dialog custom (bukan setItems) supaya
+        // durasi login bisa berdetik realtime dan baris tidak kepotong.
+        final int total = MainActivity.getProfileCount(this);
+        pickerTimerViews.clear();
+
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(dp(8), dp(8), dp(8), dp(8));
+        for (int i = 1; i <= total; i++) {
+            list.addView(buildPickerRow(i));
+            if (i < total) {
+                View div = new View(this);
+                div.setBackgroundColor(BORDER);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+                dlp.setMargins(dp(8), dp(4), dp(8), dp(4));
+                div.setLayoutParams(dlp);
+                list.addView(div);
+            }
         }
-        new AlertDialog.Builder(this)
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(list);
+
+        pickerDialog = new AlertDialog.Builder(this)
                 .setTitle("Pindah profil Muse")
-                .setItems(items, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface d, int which) {
-                        switchProfile(which + 1);
-                    }
-                })
+                .setView(scroll)
                 .setNegativeButton("Batal", null)
-                .show();
-    }
-
-    // ---------- Tombol mengambang: tap = pilih profil, drag = geser ----------
-
-    private void attachDragAndTap(final View v) {
-        v.setOnTouchListener(new View.OnTouchListener() {
-            float downX, downY;
-            int downLeft, downTop;
-            boolean dragging = false;
-            final int threshold = dp(10);
-
-            @Override
-            public boolean onTouch(View view, MotionEvent ev) {
-                FrameLayout.LayoutParams lp =
-                        (FrameLayout.LayoutParams) view.getLayoutParams();
-                switch (ev.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN:
-                        downX = ev.getRawX();
-                        downY = ev.getRawY();
-                        downLeft = lp.leftMargin;
-                        downTop = lp.topMargin;
-                        dragging = false;
-                        return true;
-                    case MotionEvent.ACTION_MOVE: {
-                        float dx = ev.getRawX() - downX;
-                        float dy = ev.getRawY() - downY;
-                        if (!dragging && (Math.abs(dx) > threshold || Math.abs(dy) > threshold)) {
-                            dragging = true;
-                        }
-                        if (dragging) {
-                            // Konversi margin kanan -> margin kiri agar bisa digeser bebas.
-                            int parentW = root.getWidth();
-                            int newLeft = downLeft + (int) dx;
-                            // Saat pertama drag, leftMargin masih 0 karena gravity END.
-                            if (lp.gravity == (android.view.Gravity.TOP | android.view.Gravity.END)) {
-                                newLeft = parentW - view.getWidth() - dp(12) + (int) dx;
-                                lp.gravity = android.view.Gravity.TOP | android.view.Gravity.START;
-                                lp.rightMargin = 0;
-                            }
-                            int newTop = downTop + (int) dy;
-                            newTop = Math.max(0, Math.min(newTop,
-                                    Math.max(0, root.getHeight() - view.getHeight())));
-                            newLeft = Math.max(0, Math.min(newLeft,
-                                    Math.max(0, parentW - view.getWidth())));
-                            lp.leftMargin = newLeft;
-                            lp.topMargin = newTop;
-                            view.setLayoutParams(lp);
-                        }
-                        return true;
-                    }
-                    case MotionEvent.ACTION_UP:
-                    case MotionEvent.ACTION_CANCEL:
-                        if (!dragging) {
-                            view.performClick();
-                            showProfilePicker();
-                        }
-                        return true;
-                }
-                return false;
+                .create();
+        pickerDialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override public void onDismiss(DialogInterface d) {
+                pickerTimerHandler.removeCallbacks(pickerTimerRunnable);
             }
         });
+        pickerDialog.show();
+        startPickerTimer();
     }
+
+    /** Satu baris dialog: nama + durasi login realtime / belum login +
+     *  "Login sejak HH:mm" atau "Terakhir login: ...". Rapi di 360px:
+     *  monospace 12sp/11sp, single-line + ellipsize, tidak bertumpuk. */
+    private LinearLayout buildPickerRow(final int pid) {
+        final SharedPreferences p = prefs(pid);
+        final String stored = p.getString(MainActivity.KEY_COOKIES, "");
+        final boolean confirmed = p.getBoolean(MainActivity.KEY_LOGIN_CONFIRMED, false);
+        final boolean loggedIn = LoginStatus.isProfileLoggedIn(stored, confirmed);
+        final int c = loggedIn ? LoginStatus.authCookieCount(stored) : 0;
+        final long since = p.getLong(MainActivity.KEY_LOGIN_SINCE, 0);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(dp(10), dp(10), dp(10), dp(10));
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (pickerDialog != null) pickerDialog.dismiss();
+                switchProfile(pid);
+            }
+        });
+
+        TextView nameView = new TextView(this);
+        nameView.setText("Akun Muse " + pid + (pid == profileId ? "  (aktif)" : ""));
+        nameView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        nameView.setTextSize(14);
+        nameView.setTextColor(pid == profileId ? GREEN : TEXT);
+        nameView.setSingleLine(true);
+        nameView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        row.addView(nameView);
+
+        TextView statusView = new TextView(this);
+        statusView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        statusView.setTextSize(12);
+        statusView.setSingleLine(true);
+        statusView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        statusView.setPadding(0, dp(2), 0, 0);
+        if (loggedIn) {
+            statusView.setTextColor(GREEN);
+            statusView.setText(since > 0
+                    ? "LOGIN " + formatElapsed(System.currentTimeMillis() - since)
+                            + "  •  " + c + " cookie"
+                    : "LOGIN --:--:--  •  " + c + " cookie");
+            pickerTimerViews.put(pid, statusView);
+        } else {
+            statusView.setTextColor(MUTED);
+            statusView.setText("Belum login");
+        }
+        row.addView(statusView);
+
+        TextView subView = new TextView(this);
+        subView.setTypeface(Typeface.MONOSPACE);
+        subView.setTextSize(11);
+        subView.setTextColor(MUTED);
+        subView.setSingleLine(true);
+        subView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        subView.setPadding(0, dp(2), 0, 0);
+        if (loggedIn && since > 0) {
+            subView.setText("Login sejak " + new SimpleDateFormat("HH:mm",
+                    Locale.getDefault()).format(new Date(since)));
+            row.addView(subView);
+        } else if (!loggedIn) {
+            String hist = p.getString(MainActivity.KEY_LOGIN_HISTORY, "");
+            if (hist != null && !hist.isEmpty()) {
+                subView.setText("Terakhir login: " + hist.split("\\|")[0]);
+                row.addView(subView);
+            }
+        }
+        return row;
+    }
+
+    private void startPickerTimer() {
+        pickerTimerHandler.removeCallbacks(pickerTimerRunnable);
+        updatePickerTimers();
+        pickerTimerHandler.postDelayed(pickerTimerRunnable, 1000);
+    }
+
+    /** Update HANYA teks durasi di dialog (tiap 1 detik). */
+    private void updatePickerTimers() {
+        long now = System.currentTimeMillis();
+        for (java.util.Map.Entry<Integer, TextView> e : pickerTimerViews.entrySet()) {
+            long since = prefs(e.getKey()).getLong(MainActivity.KEY_LOGIN_SINCE, 0);
+            TextView tv = e.getValue();
+            if (since <= 0) {
+                tv.setText("LOGIN --:--:--");
+                continue;
+            }
+            String stored = prefs(e.getKey()).getString(MainActivity.KEY_COOKIES, "");
+            boolean confirmed = prefs(e.getKey()).getBoolean(
+                    MainActivity.KEY_LOGIN_CONFIRMED, false);
+            int cc = LoginStatus.isProfileLoggedIn(stored, confirmed)
+                    ? LoginStatus.authCookieCount(stored) : 0;
+            tv.setText("LOGIN " + formatElapsed(now - since) + "  •  " + cc + " cookie");
+        }
+    }
+
+    /** Format konsisten HH:MM:SS — sama dengan timer di kartu profil. */
+    private static String formatElapsed(long ms) {
+        long s = ms / 1000;
+        return String.format(Locale.getDefault(), "%02d:%02d:%02d",
+                s / 3600, (s % 3600) / 60, s % 60);
+    }
+
+
 
     // ---------- Lifecycle / Back ----------
 
     @Override
     protected void onPause() {
         super.onPause();
+        stopUptimeTimer();
         saveCookies(profileId);
         if (webView != null) webView.onPause();
     }
@@ -536,11 +922,21 @@ public class BrowserActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (appliedDark != isDarkTheme()) {
+            recreate();
+            return;
+        }
         if (webView != null) webView.onResume();
+        // v1.6: nyalakan lagi timer uptime saat kembali ke browser.
+        startUptimeTimer();
     }
 
     @Override
     public void onBackPressed() {
+        if (menuVisible) {
+            hideMenu();
+            return;
+        }
         if (webView != null && webView.canGoBack()) {
             webView.goBack();
             return;
@@ -564,6 +960,8 @@ public class BrowserActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        pickerTimerHandler.removeCallbacks(pickerTimerRunnable);
+        uptimeHandler.removeCallbacks(uptimeRunnable);
         if (webView != null) {
             webView.destroy();
             webView = null;

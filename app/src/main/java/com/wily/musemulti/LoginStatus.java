@@ -11,38 +11,104 @@ package com.wily.musemulti;
  *
  * PERBAIKAN v1.3: profil HANYA dianggap login kalau ada cookie penanda
  * login (auth/session). Cookie anonim tidak pernah dihitung sebagai login.
- * Cookie anonim tetap boleh tersimpan untuk persistensi teknis WebView,
- * tapi status tampil tetap "BELUM LOGIN" sampai cookie penanda login ada.
  *
- * Nama cookie login muse.ai yang sebenarnya belum bisa dipastikan (curl ke
- * muse.ai ditolak 403, DOM login tidak terverifikasi), jadi ini HEURISTIK
- * berbasis nama cookie — daftar penanda di bawah ini. Kalau muse.ai memakai
- * nama cookie sesi yang tidak mengandung satu pun penanda ini, status akan
- * tampil BELUM LOGIN padahal sudah login (false negative, aman: pengguna
+ * BUG v1.3 (dilaporkan Wily dari screenshot HP, 3 Des 2026 18:51 WIB,
+ * SETELAH install v1.3): Akun Muse 1 dan 2 sudah benar "BELUM LOGIN"
+ * (migrasi v1.3 berhasil untuk mereka), TAPI ringkasan di atas masih
+ * "1/5 LOGIN" / "1 DARI 5 PROFIL SUDAH LOGIN" dan bar kemajuan justru
+ * mengisi kotak KE-5. Semua titik hitungan (ringkasan, bar, chip kartu,
+ * status browser, pemilih profil) sudah lewat LoginStatus.authCookieCount(),
+ * jadi tidak ada hitungan lama yang tersisa — artinya SATU profil yang
+ * tidak terlihat di screenshot (M5, sesuai kotak ke-5 yang terisi)
+ * menyimpan cookie anonim yang namanya LOLOS penanda v1.3: penanda
+ * "muse", "user", "access", "refresh" terlalu longgar. Contoh: cookie
+ * pengenal perangkat/pengunjung anonim seperti "muse_device_id",
+ * "muse_visitor_id", "user_id"/"userId" atau "device_id" mengandung
+ * "muse"/"user"/"access" tapi TIDAK mengandung satu pun pengecualian
+ * anonim v1.3 ("device", "visitor", "user_id" memang belum dikecualikan).
+ * Ditambah migrasi v1.3 hanya sekali jalan: profil yang sekali dinilai
+ * login (palsu) tidak pernah dievaluasi ulang, dan cookie anonim baru
+ * yang disimpan BrowserActivity sesudahnya juga tidak pernah dibersihkan.
+ *
+ * PERBAIKAN v1.4:
+ *  - Penanda longgar "muse", "user", "access", "refresh" DIHAPUS.
+ *    Tidak ada yang hilang: "access_token"/"refresh_token" sudah
+ *    mengandung "token"; "muse_session"/"muse_auth" sudah mengandung
+ *    "session"/"auth". Yang tersisa hanya penanda yang memang khas
+ *    sesi login: "session", "auth", "token", "login", "clerk",
+ *    "supabase", "sb-", "__secure".
+ *  - Daftar pengecualian anonim diperluas: "device", "visitor",
+ *    "distinct", "fingerprint", "cfuvid", "cf_", "user_id", "userid",
+ *    "user-id", "user_type", "useragent", "user_agent", "authenticity",
+ *    "is_anonymous", "logged_out", "loggedout", "not_logged",
+ *    "visitor_id", "device_id" (dicek DULUAN, sebelum penanda).
+ *  - Migrasi baru v1.4 (flag terpisah) mengevaluasi ulang SEMUA profil
+ *    dengan LoginStatus yang diperketat, walau migrasi v1.3 sudah jalan.
+ *
+ * Nama cookie login muse.ai yang sebenarnya belum bisa dipastikan (curl
+ * ke muse.ai ditolak 403, DOM login tidak terverifikasi), jadi ini
+ * HEURISTIK berbasis nama cookie. Kalau muse.ai memakai nama cookie sesi
+ * yang tidak mengandung satu pun penanda di atas, status akan tampil
+ * BELUM LOGIN padahal sudah login (false negative, aman: pengguna
  * tinggal tetap login di WebView, tidak ada data yang hilang).
+ *
+ * PERBAIKAN v1.5 (DEFINITIF — bukti screenshot 3 Des 2026 19:31 WIB,
+ * Info aplikasi TERBUKTI "Muse Multi versi 1.4"): ringkasan MASIH
+ * "1/5 LOGIN" + kotak ke-5 terisi padahal M1 "belum pernah dibuka" +
+ * BELUM LOGIN dan M2 BELUM LOGIN, dan Wily memastikan belum ada yang
+ * login. Jadi muse.ai menetapkan cookie bernama session/auth/token
+ * untuk pengunjung BELUM LOGIN juga (atau cookie bernama itu yang
+ * nilainya kosong/anonim). Heuristik NAMA cookie saja TIDAK BISA
+ * membedakannya. Maka v1.5 memakai DUA sinyal:
+ *  1. Nilai cookie ikut diperiksa (isAuthCookieValue): nilai kosong,
+ *     sangat pendek (<8 karakter — token sesi asli panjang), atau
+ *     berisi "0"/"false"/"guest"/"anon"/"null" TIDAK dihitung.
+ *  2. Sinyal halaman (BrowserActivity.checkPageLoginStatus): setelah
+ *     halaman muse.ai selesai load, JavaScript memeriksa apakah halaman
+ *     menampilkan tombol login ("Log in"/"Sign in"/"Masuk"). Flag
+ *     login-confirmed per profil hanya true bila halaman TIDAK
+ *     menampilkan tombol login DAN ada cookie penanda login bernilai
+ *     token. Status login = flag halaman DAN authCookieCount > 0.
+ *     Pengecekan ini hanya membaca status halaman (boolean), BUKAN
+ *     scraping isi chat/pesan apa pun.
+ *  3. Migrasi v1.5: reset SEMUA profil ke BELUM LOGIN (hapus cookie
+ *     tersimpan + flag lama), karena hitungan login v1.1-v1.4 terbukti
+ *     tidak bisa dipercaya dan Wily memastikan belum ada yang login.
  */
 public final class LoginStatus {
 
     private LoginStatus() {}
 
     // Penanda nama cookie login (case-insensitive, substring).
-    // "muse" = cookie sesi aplikasi Muse sendiri; "clerk"/"supabase"/"sb-" =
-    // penyedia auth yang umum dipakai aplikasi web modern; "__secure" =
-    // cookie auth berkode __Secure-...; "access"/"refresh" = token JWT.
+    // Sengaja SEMPIT (v1.4): "muse"/"user"/"access"/"refresh" dihapus
+    // karena cookie anonim pengenal perangkat/pengunjung juga mengandungnya.
+    // "clerk"/"supabase"/"sb-" = penyedia auth aplikasi web modern;
+    // "__secure" = cookie auth berkode __Secure-...;
+    // "session"/"auth"/"token"/"login" = nama sesi login pada umumnya;
+    // "logged_in" = cookie penanda "sudah login" (ejaan double-g, tidak
+    // mengandung substring "login" — "logged_out" tetap dikecualikan
+    // duluan di daftar anonim di bawah, jadi tidak akan lolos).
     private static final String[] AUTH_MARKERS = {
-            "session", "auth", "token", "login", "muse",
-            "clerk", "supabase", "sb-", "__secure",
-            "access", "refresh", "user"
+            "session", "auth", "token", "login", "logged_in", "loggedin",
+            "clerk", "supabase", "sb-", "__secure"
     };
 
     // Nama cookie yang JELAS-JELAS anonim — dicek DULUAN, sebelum penanda,
-    // supaya mis. "csrftoken" (mengandung "token") atau "user_prefs"
-    // (mengandung "user") tidak pernah dihitung sebagai login.
+    // supaya mis. "csrftoken" (mengandung "token"), "user_prefs"
+    // (mengandung "user"), "muse_device_id" (mengandung "muse"),
+    // "user_id" (mengandung "user") atau "authenticity_token"
+    // (token CSRF, bukan token login) tidak pernah dihitung sebagai login.
     private static final String[] ANON_SUBSTRINGS = {
             "anon", "guest", "consent", "pref", "theme", "locale",
             "lang", "timezone", "tz", "analytics", "tracking",
-            "ab_test", "experiment", "csrf", "xsrf",
+            "ab_test", "experiment", "csrf", "xsrf", "authenticity",
+            "device", "visitor", "distinct", "fingerprint",
             "cf_clearance", "cf_chl", "cf_bm", "cf_use_ob", "cfuid",
+            "cfuvid", "cf_",
+            "user_id", "userid", "user-id", "user_type",
+            "useragent", "user_agent",
+            "is_anonymous", "logged_out", "loggedout", "not_logged",
+            "visitor_id", "device_id",
             "_ga", "_gid", "_gat", "_gac", "_gcl", "_fbp", "_fbc",
             "optanon", "onetrust", "amplitude", "intercom",
             "_hj", "mp_", "ajs_", "sentry", "datadog"
@@ -62,20 +128,60 @@ public final class LoginStatus {
         return false;
     }
 
-    /** Jumlah cookie penanda login di dalam string cookie tersimpan ("a=b; c=d"). */
+    // Nilai cookie yang JELAS-JELAS bukan token sesi login — dicek sebelum
+    // nama dihitung. muse.ai (dan situs pada umumnya) menetapkan cookie
+    // bernama session/auth/token untuk pengunjung BELUM LOGIN juga, dengan
+    // nilai kosong, "0", "false", "guest" atau string sangat pendek.
+    // Token sesi asli selalu panjang (biasanya puluhan karakter).
+    private static final String[] ANON_VALUES = {
+            "", "0", "1", "false", "true", "no", "off", "none", "null",
+            "undefined", "guest", "anon", "anonymous", "logged_out",
+            "loggedout", "not_logged", "loggedout"
+    };
+
+    /** True kalau nilai cookie ini terlihat seperti token sesi sungguhan. */
+    public static boolean isAuthCookieValue(String rawValue) {
+        if (rawValue == null) return false;
+        String v = rawValue.trim();
+        if (v.isEmpty()) return false;
+        // Nilai yang di-encode URL tetap dihitung dari panjang mentahnya.
+        if (v.length() < 8) return false;
+        String lower = v.toLowerCase(java.util.Locale.ROOT);
+        for (String anon : ANON_VALUES) {
+            if (lower.equals(anon)) return false;
+        }
+        // Nilai yang diawali kata anonim juga bukan token ("guest…", "anon…",
+        // "false…", "null…") — token sesi asli tidak pernah diawali kata itu.
+        if (lower.startsWith("guest") || lower.startsWith("anon")
+                || lower.startsWith("false") || lower.startsWith("null")) return false;
+        return true;
+    }
+
+    /** Jumlah cookie penanda login di dalam string cookie tersimpan ("a=b; c=d").
+     *  v1.5: NAMA dan NILAI harus sama-sama lolos — cookie bernama
+     *  "session"/"auth"/"token" dengan nilai kosong/anonim TIDAK dihitung. */
     public static int authCookieCount(String stored) {
         if (stored == null || stored.trim().isEmpty()) return 0;
         int n = 0;
         for (String part : stored.split(";")) {
             String t = part.trim();
             int eq = t.indexOf('=');
-            if (eq > 0 && isAuthCookie(t.substring(0, eq).trim())) n++;
+            if (eq > 0 && isAuthCookie(t.substring(0, eq).trim())
+                    && isAuthCookieValue(t.substring(eq + 1).trim())) n++;
         }
         return n;
     }
 
-    /** True hanya kalau ada minimal satu cookie penanda login. */
+    /** True hanya kalau ada minimal satu cookie penanda login bernilai token. */
     public static boolean isLoggedIn(String stored) {
         return authCookieCount(stored) > 0;
+    }
+
+    /** Status login DEFINITIF v1.5: butuh DUA sinyal sekaligus —
+     *  halaman muse.ai menyatakan sudah login (flag login-confirmed dari
+     *  BrowserActivity.checkPageLoginStatus) DAN ada cookie penanda login
+     *  bernilai token. Salah satu tidak terpenuhi = BELUM LOGIN. */
+    public static boolean isProfileLoggedIn(String stored, boolean loginConfirmed) {
+        return loginConfirmed && authCookieCount(stored) > 0;
     }
 }
