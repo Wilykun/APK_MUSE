@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build CI Muse Multi v1.3 untuk GitHub Actions (tanpa Gradle, tanpa keystore).
+# Build CI Muse Multi v1.8 untuk GitHub Actions (tanpa Gradle, tanpa keystore).
 #
 # Jalur yang sama dengan build-manual.sh lokal (aapt2 + javac + d8 +
 # zipalign), tapi BERHENTI di APK unsigned — signing dilakukan di workflow
@@ -10,7 +10,7 @@
 #     update menimpa APK release karena sertifikatnya beda).
 #
 # Cara pakai di CI:  ./build-ci.sh
-# Hasil: output/Muse-Multi-v1.7-unsigned.apk
+# Hasil: output/Muse-Multi-v1.8-unsigned.apk
 set -e
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 
@@ -43,7 +43,7 @@ echo "== 2. aapt2 link (minSdk 21, targetSdk 28) =="
   --java "$BUILD_DIR/gen" \
   --auto-add-overlay \
   --min-sdk-version 21 --target-sdk-version 28 \
-  --version-code 8 --version-name 1.7 \
+  --version-code 9 --version-name 1.8 \
   "$BUILD_DIR/compiled.zip"
 
 echo "== 3. javac (Java 8 target, android.jar API 34) =="
@@ -53,7 +53,9 @@ javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$ANDROID_JAR" \
   @"$BUILD_DIR/sources.txt" \
   "$ROOT/app/src/main/java/com/wily/musemulti/MainActivity.java" \
   "$ROOT/app/src/main/java/com/wily/musemulti/BrowserActivity.java" \
-  "$ROOT/app/src/main/java/com/wily/musemulti/LoginStatus.java"
+  "$ROOT/app/src/main/java/com/wily/musemulti/LoginStatus.java" \
+  "$ROOT/app/src/main/java/com/wily/musemulti/AvatarPick.java" \
+  "$ROOT/app/src/main/java/com/wily/musemulti/ProfileAvatar.java"
 
 echo "== 4. d8 -> classes.dex =="
 cd "$BUILD_DIR/classes" && jar cf "$BUILD_DIR/classes.jar" . && cd "$BUILD_DIR"
@@ -70,10 +72,10 @@ print("classes.dex ditambahkan ke", apk)
 EOF
 
 echo "== 6. zipalign -> APK unsigned =="
-"$BT/zipalign" -f 4 "$BUILD_DIR/app-unaligned.apk" "$ROOT/output/Muse-Multi-v1.7-unsigned.apk"
+"$BT/zipalign" -f 4 "$BUILD_DIR/app-unaligned.apk" "$ROOT/output/Muse-Multi-v1.8-unsigned.apk"
 
 echo "== 7. verifikasi (unsigned: hanya badging, belum ada tanda tangan) =="
-"$BT/aapt2" dump badging "$ROOT/output/Muse-Multi-v1.7-unsigned.apk"
+"$BT/aapt2" dump badging "$ROOT/output/Muse-Multi-v1.8-unsigned.apk"
 ls -lh "$ROOT/output/"
-sha256sum "$ROOT/output/Muse-Multi-v1.7-unsigned.apk"
+sha256sum "$ROOT/output/Muse-Multi-v1.8-unsigned.apk"
 echo "BUILD CI OK (unsigned)"

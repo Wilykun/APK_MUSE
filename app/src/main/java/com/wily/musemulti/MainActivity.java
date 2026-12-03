@@ -64,6 +64,14 @@ import java.util.Locale;
  * sekali di onCreate sebagai RGB_565 (828x1792, ~3 MB) dan di-recycle
  * di onDestroy — scroll tetap halus, tidak OOM. BrowserActivity TIDAK
  * diubah (WebView menutupi layar penuh).
+ * v1.8: AVATAR AKUN ASLI (permintaan Wily, 4 Des 2026 ~04:42 WIB):
+ * sebelum login avatar tetap logo "M" aplikasi; sesudah login avatar
+ * BERUBAH jadi foto avatar akun Muse pengguna yang sebenarnya, diambil
+ * realtime dari halaman muse.ai oleh BrowserActivity dan disimpan lokal
+ * per profil (files/avatar_<id>.png, maks 128px — lihat ProfileAvatar).
+ * Kalau avatar tidak ketemu / gagal diunduh / file rusak, tampilan tetap
+ * logo "M" (fallback aman, tidak pernah ada gambar rusak). Logout /
+ * reset / hapus akun menghapus file avatar dan kembali ke logo "M".
  * Bukan aplikasi resmi Meta/Muse. Login manual oleh pengguna,
  * cookie/sesi hanya disimpan lokal di HP ini (SharedPreferences privat).
  */
@@ -93,6 +101,10 @@ public class MainActivity extends Activity {
     // v1.5: riwayat login, entri "dd MMM yyyy HH:mm" dipisah "|", maks 10,
     // terbaru dulu. Hanya baris "Terakhir login: ..." yang ditampilkan.
     public static final String KEY_LOGIN_HISTORY = "login_history";
+    // v1.8: URL avatar akun Muse yang terakhir berhasil diunduh (dipakai
+    // untuk melewati unduhan ulang bila URL tidak berubah). File gambarnya
+    // ada di files/avatar_<id>.png (lihat ProfileAvatar).
+    public static final String KEY_AVATAR_URL = "avatar_url";
     // Sekali jalan di v1.5: reset SEMUA profil ke BELUM LOGIN (hapus cookie
     // tersimpan + flag + timestamp + riwayat) — hitungan login v1.1-v1.4
     // terbukti tidak bisa dipercaya dan Wily memastikan belum ada yang login.
@@ -853,22 +865,21 @@ public class MainActivity extends Activity {
         strip.setLayoutParams(stripLp);
         card.addView(strip);
 
-        // Baris atas: avatar kotak M1-M5 + nama + status.
+        // Baris atas: avatar kotak + nama + status.
+        // v1.8: avatar = foto akun Muse asli bila sudah login (file lokal
+        // files/avatar_<id>.png), logo "M" bila belum login / avatar tidak
+        // ada. ProfileAvatar.refreshAvatarContainer memilih tampilannya.
         LinearLayout topRow = new LinearLayout(this);
         topRow.setOrientation(LinearLayout.HORIZONTAL);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView avatar = new TextView(this);
-        avatar.setText("M" + profileId);
-        avatar.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        avatar.setTextSize(18);
-        avatar.setTextColor(GREEN);
-        avatar.setGravity(Gravity.CENTER);
-        avatar.setBackground(avatarBg());
+        FrameLayout avatarBox = ProfileAvatar.avatarContainer(
+                this, profileId, 56, avatarBg(), 18, GREEN);
         LinearLayout.LayoutParams avLp = new LinearLayout.LayoutParams(dp(56), dp(56));
         avLp.setMargins(0, 0, dp(12), 0);
-        avatar.setLayoutParams(avLp);
-        topRow.addView(avatar);
+        avatarBox.setLayoutParams(avLp);
+        ProfileAvatar.refreshAvatarContainer(this, profileId, active, avatarBox);
+        topRow.addView(avatarBox);
 
         LinearLayout info = new LinearLayout(this);
         info.setOrientation(LinearLayout.VERTICAL);
@@ -1039,7 +1050,11 @@ public class MainActivity extends Activity {
                                         .remove(KEY_LAST_OPENED)
                                         .remove(KEY_LOGIN_CONFIRMED)
                                         .remove(KEY_LOGIN_SINCE)
+                                        .remove(KEY_AVATAR_URL)
                                         .apply();
+                                // v1.8: hapus juga file avatar — tampilan
+                                // kembali ke logo "M" (bukan foto akun lama).
+                                ProfileAvatar.deleteAvatar(MainActivity.this, profileId);
                                 // Bersihkan juga cookie WebView yang masih hidup.
                                 CookieManager cm = CookieManager.getInstance();
                                 cm.removeAllCookies(null);
@@ -1092,11 +1107,17 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    /** Geser profil i+1..total ke i, hapus slot terakhir, kurangi jumlah. */
+    /** Geser profil i+1..total ke i, hapus slot terakhir, kurangi jumlah.
+     *  v1.8: file avatar ikut geser (avatar_<i+1>.png -> avatar_<i>.png)
+     *  supaya foto tidak tertukar antar profil sesudah penghapusan. */
     private void shiftProfilesDown(int deletedId, int total) {
         for (int i = deletedId; i < total; i++) {
             copyProfilePrefs(i + 1, i);
         }
+        // v1.8: file avatar ikut digeser (avatar_<i+1>.png pindah ke
+        // avatar_<i>.png, file slot terakhir dihapus) — sinkron dengan
+        // copyProfilePrefs di atas yang menggeser KEY_AVATAR_URL.
+        ProfileAvatar.shiftAvatarFiles(this, deletedId, total);
         prefs(total).edit().clear().apply();
         getSharedPreferences(PREF_SETTINGS, MODE_PRIVATE)
                 .edit().putInt(KEY_PROFILE_COUNT, total - 1).apply();

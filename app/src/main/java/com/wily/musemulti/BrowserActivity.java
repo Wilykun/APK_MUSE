@@ -6,6 +6,7 @@ import android.content.DialogInterface;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
@@ -33,6 +34,9 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.LinkedHashMap;
@@ -85,6 +89,18 @@ import java.util.Map;
  * mengklaim sedang login); sebelum load, koneksi diperiksa dulu (isOnline)
  * — kalau offline, langsung tampilkan error rapi tanpa membiarkan WebView
  * menampilkan error mentah.
+ * v1.8: AVATAR AKUN ASLI (permintaan Wily, 4 Des 2026 ~04:42 WIB).
+ * Sebelum login avatar tetap logo "M"; sesudah login avatar BERUBAH jadi
+ * foto avatar akun Muse pengguna, diambil realtime dari halaman muse.ai
+ * (AVATAR_JS memindai <img> ber-skor avatar/profile + elemen ber-class
+ * avatar dengan background-image; hanya URL gambar yang diambil, BUKAN
+ * isi chat/pesan). Gambar diunduh di thread background (dengan cookie
+ * sesi bila perlu), di-downscale ke maks 128px, disimpan lokal per profil
+ * (files/avatar_<id>.png via ProfileAvatar) dan ditampilkan di toolbar,
+ * bar bawah, dan dialog Pindah Profil. Kalau avatar tidak ketemu / gagal
+ * diunduh / file rusak, tampilan tetap logo "M". Logout/reset/hapus akun
+ * menghapus file avatar. DOM avatar muse.ai BELUM terverifikasi di
+ * perangkat nyata (curl ditolak 403) — selector adalah asumsi terbaik.
  */
 public class BrowserActivity extends Activity {
 
@@ -125,10 +141,15 @@ public class BrowserActivity extends Activity {
     private TextView toolbarTitle;
     private TextView toolbarSub;
     private TextView toolbarLogo;
+    // v1.8: foto avatar akun di toolbar (40x40) — tampil gantikan logo
+    // "M" bila sudah login dan file avatar ada; logo "M" bila belum login.
+    private ImageView toolbarLogoImg;
     private TextView bottomStatus;
     // v1.6: avatar + uptime login realtime di bar status bawah (hanya
     // tampil saat profil SUDAH LOGIN; GONE saat belum login).
     private TextView bottomAvatar;
+    // v1.8: foto avatar akun di bar bawah (28x28), gantikan kotak "M<n>".
+    private ImageView bottomAvatarImg;
     private TextView bottomUptime;
     private android.os.Handler uptimeHandler = new android.os.Handler();
     private final Runnable uptimeRunnable = new Runnable() {
@@ -157,6 +178,42 @@ public class BrowserActivity extends Activity {
             loadCurrentProfileUrl();
         }
     };
+    // v1.8: avatar akun Muse asli (permintaan Wily, 4 Des 2026 ~04:42 WIB).
+    // Sebelum login avatar tetap logo "M"; sesudah login avatar berubah
+    // jadi foto akun Muse pengguna, diambil realtime dari halaman muse.ai.
+    // AVATAR_JS HANYA mencari URL gambar avatar (satu string) — TIDAK
+    // membaca isi chat/pesan/data lain. Cara kerja: pindai semua <img>,
+    // beri skor dari alt/class/src (kata "avatar"/"profile") dan tombol
+    // profil pembungkusnya; gambar kecil (<24px, mis. ikon/spinner)
+    // diabaikan; kalau tidak ada <img> yang lolos, cari elemen ber-class
+    // avatar yang memakai background-image. Kembalikan URL terbaik atau
+    // string kosong. DOM muse.ai BELUM terverifikasi di perangkat nyata
+    // (curl ditolak 403), jadi selector ini ASUMSI terbaik — kalau tidak
+    // ada yang cocok, avatar tetap logo "M" (fallback aman).
+    // Ditulis ES5 tanpa regex/closest() supaya jalan di WebView lama.
+    // (Penanda awal/akhir untuk tes Node: AVATAR_JS_BEGIN / AVATAR_JS_END)
+    private static final String AVATAR_JS =
+            // AVATAR_JS_BEGIN
+            "(function(){"
+            + "function clsOf(el){var c=el.className;if(!c)return '';if(typeof c==='string')return c;if(c.baseVal)return c.baseVal;return '';}"
+            + "function attrOf(el,n){try{return el.getAttribute?((el.getAttribute(n))||''):'';}catch(e){return '';}}"
+            + "function bgUrl(el){var bg='';try{bg=window.getComputedStyle(el).backgroundImage||'';}catch(e){return '';}var i=bg.indexOf('url(');if(i<0)return '';var j=bg.indexOf(')',i+4);if(j<0)return '';var u=bg.substring(i+4,j).trim();var q=String.fromCharCode(34);var sq=String.fromCharCode(39);if(u.charAt(0)===q||u.charAt(0)===sq){u=u.substring(1,u.length-1);}return u;}"
+            + "function scoreOf(im){var s=0;var alt=(im.alt||'').toLowerCase();var cls=clsOf(im).toLowerCase();var src=(im.currentSrc||im.src||'').toLowerCase();if(alt.indexOf('avatar')>=0||alt.indexOf('profile')>=0||alt.indexOf('profil')>=0)s+=3;if(cls.indexOf('avatar')>=0)s+=3;if(src.indexOf('avatar')>=0)s+=2;if(src.indexOf('profile-pic')>=0||src.indexOf('profile_pic')>=0)s+=2;var p=im.parentElement;while(p){var tag=(p.tagName||'').toLowerCase();var al=((attrOf(p,'aria-label')||'')+' '+(p.title||'')).toLowerCase();if(tag==='button'||tag==='a'){if(al.indexOf('avatar')>=0||al.indexOf('profile')>=0||al.indexOf('profil')>=0||al.indexOf('account')>=0||al.indexOf('akun')>=0)s+=2;break;}p=p.parentElement;}return s;}"
+            + "var best='',bestScore=0;"
+            + "var imgs=document.querySelectorAll('img');"
+            + "for(var i=0;i<imgs.length;i++){var im=imgs[i];var src=im.currentSrc||im.src||'';if(!src)continue;var w=im.naturalWidth||0;if(w>0&&w<24)continue;var s=scoreOf(im);if(s>bestScore){bestScore=s;best=src;}}"
+            + "if(bestScore<=0){var els=document.querySelectorAll('[class*=avatar],[class*=Avatar]');for(var j=0;j<els.length;j++){var el=els[j];if(el.tagName&&el.tagName.toLowerCase()==='img')continue;var u=bgUrl(el);if(u){best=u;bestScore=3;break;}}}"
+            + "return bestScore>0?best:'';"
+            + "})()";
+            // AVATAR_JS_END
+    // v1.8: unduhan avatar sedang berjalan (cegah fetch ganda) + cache
+    // bitmap avatar bar bawah (updateBottomUptime jalan tiap 1 detik —
+    // decode PNG tiap detik akan boros, jadi bitmap di-cache dan hanya
+    // di-decode ulang bila file berubah).
+    private boolean avatarFetching = false;
+    private Bitmap cachedAvatarBitmap = null;
+    private int cachedAvatarPid = -1;
+    private long cachedAvatarMod = -1;
     private boolean switching = false;
 
     @Override
@@ -197,6 +254,20 @@ public class BrowserActivity extends Activity {
         logo.setId(View.generateViewId());
         toolbar.addView(logo);
         toolbarLogo = logo;
+
+        // v1.8: foto avatar akun (40x40) di posisi yang sama dengan logo
+        // "M" — tampil bila sudah login dan file avatar ada; logo "M"
+        // kembali tampil bila belum login / avatar tidak ada. Latar dan
+        // border sama dengan logo supaya tampilannya konsisten.
+        toolbarLogoImg = new ImageView(this);
+        toolbarLogoImg.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        toolbarLogoImg.setBackground(logoBg);
+        toolbarLogoImg.setPadding(dp(2), dp(2), dp(2), dp(2));
+        toolbarLogoImg.setVisibility(View.GONE);
+        LinearLayout.LayoutParams logoImgLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+        logoImgLp.setMargins(0, 0, dp(10), 0);
+        toolbarLogoImg.setLayoutParams(logoImgLp);
+        toolbar.addView(toolbarLogoImg);
 
         LinearLayout titleCol = new LinearLayout(this);
         titleCol.setOrientation(LinearLayout.VERTICAL);
@@ -302,6 +373,17 @@ public class BrowserActivity extends Activity {
         avLp.setMargins(0, 0, dp(8), 0);
         bottomAvatar.setLayoutParams(avLp);
         bottomBar.addView(bottomAvatar);
+        // v1.8: foto avatar akun (28x28) di posisi yang sama dengan kotak
+        // "M<n>" bar bawah — tampil bila sudah login dan file avatar ada.
+        bottomAvatarImg = new ImageView(this);
+        bottomAvatarImg.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        bottomAvatarImg.setBackground(bottomAvBg);
+        bottomAvatarImg.setPadding(dp(2), dp(2), dp(2), dp(2));
+        bottomAvatarImg.setVisibility(View.GONE);
+        LinearLayout.LayoutParams avImgLp = new LinearLayout.LayoutParams(dp(28), dp(28));
+        avImgLp.setMargins(0, 0, dp(8), 0);
+        bottomAvatarImg.setLayoutParams(avImgLp);
+        bottomBar.addView(bottomAvatarImg);
         bottomStatus = new TextView(this);
         bottomStatus.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         bottomStatus.setTextSize(11);
@@ -461,6 +543,9 @@ public class BrowserActivity extends Activity {
     private void updateToolbar() {
         updateThemeIcon();
         if (toolbarLogo != null) toolbarLogo.setText("M" + profileId);
+        // v1.8: logo toolbar = foto avatar bila sudah login dan file avatar
+        // ada, logo "M" bila belum login / tidak ada avatar.
+        refreshToolbarAvatar();
         if (toolbarTitle != null) toolbarTitle.setText(profileName);
         // v1.5: MODE HP/PC dihapus — WebView selalu mode HP.
         if (toolbarSub != null) {
@@ -507,6 +592,10 @@ public class BrowserActivity extends Activity {
         if (bottomAvatar == null || bottomUptime == null) return;
         if (pageLoadFailed) {
             bottomAvatar.setVisibility(View.GONE);
+            if (bottomAvatarImg != null) {
+                bottomAvatarImg.setImageBitmap(null);
+                bottomAvatarImg.setVisibility(View.GONE);
+            }
             bottomUptime.setVisibility(View.GONE);
             return;
         }
@@ -516,13 +605,83 @@ public class BrowserActivity extends Activity {
         long since = prefs(profileId).getLong(MainActivity.KEY_LOGIN_SINCE, 0);
         if (!logged || since <= 0) {
             bottomAvatar.setVisibility(View.GONE);
+            if (bottomAvatarImg != null) {
+                bottomAvatarImg.setImageBitmap(null);
+                bottomAvatarImg.setVisibility(View.GONE);
+            }
             bottomUptime.setVisibility(View.GONE);
             return;
         }
-        bottomAvatar.setText("M" + profileId);
-        bottomAvatar.setVisibility(View.VISIBLE);
+        // v1.8: foto avatar bila ada, kotak "M<n>" bila tidak ada.
+        Bitmap bmp = getCachedAvatarBitmap(profileId);
+        if (bmp != null && bottomAvatarImg != null) {
+            bottomAvatarImg.setImageBitmap(bmp);
+            bottomAvatarImg.setVisibility(View.VISIBLE);
+            bottomAvatar.setVisibility(View.GONE);
+        } else {
+            if (bottomAvatarImg != null) {
+                bottomAvatarImg.setImageBitmap(null);
+                bottomAvatarImg.setVisibility(View.GONE);
+            }
+            bottomAvatar.setText("M" + profileId);
+            bottomAvatar.setVisibility(View.VISIBLE);
+        }
         bottomUptime.setVisibility(View.VISIBLE);
         bottomUptime.setText("LOGIN " + formatElapsed(System.currentTimeMillis() - since));
+    }
+
+    /** v1.8: pilih foto avatar atau logo "M" untuk toolbar. */
+    private void refreshToolbarAvatar() {
+        if (toolbarLogo == null || toolbarLogoImg == null) return;
+        boolean logged = LoginStatus.isProfileLoggedIn(
+                prefs(profileId).getString(MainActivity.KEY_COOKIES, ""),
+                prefs(profileId).getBoolean(MainActivity.KEY_LOGIN_CONFIRMED, false));
+        Bitmap bmp = null;
+        if (logged && !pageLoadFailed) bmp = getCachedAvatarBitmap(profileId);
+        if (bmp != null) {
+            toolbarLogoImg.setImageBitmap(bmp);
+            toolbarLogoImg.setVisibility(View.VISIBLE);
+            toolbarLogo.setVisibility(View.GONE);
+        } else {
+            toolbarLogoImg.setImageBitmap(null);
+            toolbarLogoImg.setVisibility(View.GONE);
+            toolbarLogo.setVisibility(View.VISIBLE);
+        }
+    }
+
+    /**
+     * v1.8: bitmap avatar dari file lokal, di-cache berdasarkan profil +
+     * waktu modifikasi file. updateBottomUptime jalan tiap 1 detik, jadi
+     * decode PNG tiap detik akan boros — cache ini membuat decode hanya
+     * terjadi sekali sampai file avatar berubah (diunduh ulang / dihapus).
+     * Bitmap lama TIDAK di-recycle di sini: ImageView masih bisa
+     * menampilkannya, dan GC yang membebaskannya (file <= 128px, kecil).
+     */
+    private Bitmap getCachedAvatarBitmap(int pid) {
+        java.io.File f = ProfileAvatar.avatarFile(this, pid);
+        long mod = (f.exists() && f.length() > 0) ? f.lastModified() : -1;
+        if (cachedAvatarBitmap != null && cachedAvatarPid == pid && cachedAvatarMod == mod) {
+            return cachedAvatarBitmap;
+        }
+        cachedAvatarBitmap = null;
+        cachedAvatarPid = -1;
+        cachedAvatarMod = -1;
+        if (mod < 0) return null;
+        Bitmap bmp = ProfileAvatar.loadAvatar(this, pid);
+        if (bmp != null) {
+            cachedAvatarBitmap = bmp;
+            cachedAvatarPid = pid;
+            cachedAvatarMod = mod;
+        }
+        return bmp;
+    }
+
+    /** Buang cache bitmap avatar (dipanggil saat avatar dihapus / profil
+     *  diganti, supaya tampilan berikutnya membaca file yang baru). */
+    private void invalidateAvatarCache() {
+        cachedAvatarBitmap = null;
+        cachedAvatarPid = -1;
+        cachedAvatarMod = -1;
     }
 
     /** Timer uptime: update HANYA teks uptime tiap 1 detik.
@@ -934,6 +1093,9 @@ public class BrowserActivity extends Activity {
                         && LoginStatus.authCookieCount(prefs(profileId)
                                 .getString(MainActivity.KEY_COOKIES, "")) > 0;
                 if (confirmed == wasConfirmed) {
+                    // v1.8: sudah login dan halaman dimuat lagi — cek ulang
+                    // avatar (foto profil bisa berubah di muse.ai).
+                    if (confirmed) fetchAccountAvatar();
                     updateToolbar();
                     return;
                 }
@@ -943,12 +1105,118 @@ public class BrowserActivity extends Activity {
                     e.putLong(MainActivity.KEY_LOGIN_SINCE, System.currentTimeMillis());
                     e.apply();
                     MainActivity.recordLoginEvent(BrowserActivity.this, profileId);
+                    fetchAccountAvatar();
                 } else {
                     e.remove(MainActivity.KEY_LOGIN_SINCE).apply();
+                    // v1.8: logout — hapus avatar, kembali ke logo "M".
+                    ProfileAvatar.deleteAvatar(BrowserActivity.this, profileId);
+                    prefs(profileId).edit().remove(MainActivity.KEY_AVATAR_URL).apply();
+                    invalidateAvatarCache();
                 }
                 updateToolbar();
             }
         });
+    }
+
+    /**
+     * v1.8: ambil URL foto avatar akun dari halaman muse.ai (AVATAR_JS).
+     * Dijalankan tiap halaman selesai dimuat saat sudah login, supaya
+     * foto profil yang berubah di muse.ai ikut berubah di aplikasi.
+     * Kalau URL sama dengan yang sudah tersimpan DAN file avatar sudah
+     * ada, unduhan dilewati (tidak buang kuota tiap load). Kalau URL
+     * tidak ketemu / tidak valid, diam saja — avatar tetap logo "M".
+     * Hanya URL gambar yang diambil; isi chat/pesan TIDAK dibaca.
+     */
+    private void fetchAccountAvatar() {
+        if (webView == null || avatarFetching) return;
+        // Tangkap id profil SEKARANG — callback JavaScript bisa datang
+        // sesudah pengguna pindah profil; URL avatar harus disimpan
+        // untuk profil yang halamannya dipindai, bukan profil yang aktif
+        // belakangan.
+        final int pid = profileId;
+        avatarFetching = true;
+        webView.evaluateJavascript(AVATAR_JS, new ValueCallback<String>() {
+            @Override
+            public void onReceiveValue(String value) {
+                avatarFetching = false;
+                if (value == null) return;
+                String raw = AvatarPick.unescapeJsString(value);
+                String url = AvatarPick.normalizeUrl(raw);
+                if (!AvatarPick.isUsableAvatarUrl(url)) return;
+                String storedUrl = prefs(pid).getString(MainActivity.KEY_AVATAR_URL, "");
+                if (url.equals(storedUrl)
+                        && ProfileAvatar.hasAvatar(BrowserActivity.this, pid)) {
+                    return; // avatar sudah yang terbaru — tidak perlu unduh lagi.
+                }
+                downloadAvatar(pid, url);
+            }
+        });
+    }
+
+    /**
+     * v1.8: unduh gambar avatar di thread background (bukan UI thread),
+     * lalu simpan sebagai files/avatar_<id>.png (di-downscale ke maks
+     * 128px). Cookie sesi WebView ikut dikirim (header Cookie) supaya
+     * URL avatar yang butuh login tetap bisa diunduh — cookie itu milik
+     * pengguna sendiri dan hanya dipakai untuk mengambil foto avatarnya.
+     * Gagal apa pun (timeout, bukan gambar, decode gagal) = diam saja,
+     * avatar tetap logo "M". Tidak pernah crash / menampilkan gambar rusak.
+     */
+    private void downloadAvatar(final int pid, final String url) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                Bitmap bmp = null;
+                HttpURLConnection conn = null;
+                try {
+                    conn = (HttpURLConnection) new URL(url).openConnection();
+                    conn.setConnectTimeout(8000);
+                    conn.setReadTimeout(8000);
+                    conn.setInstanceFollowRedirects(true);
+                    conn.setRequestProperty("User-Agent", "Mozilla/5.0");
+                    String cookie = CookieManager.getInstance().getCookie(url);
+                    if (cookie != null && !cookie.isEmpty()) {
+                        conn.setRequestProperty("Cookie", cookie);
+                    }
+                    conn.connect();
+                    int code = conn.getResponseCode();
+                    if (code < 200 || code >= 300) return;
+                    String ct = conn.getContentType();
+                    if (ct != null && !ct.toLowerCase(Locale.ROOT).startsWith("image/")) return;
+                    InputStream in = conn.getInputStream();
+                    byte[] data = ProfileAvatar.readCapped(in, 2 * 1024 * 1024);
+                    try { in.close(); } catch (Exception ignored) {}
+                    BitmapFactory.Options o = new BitmapFactory.Options();
+                    o.inJustDecodeBounds = true;
+                    BitmapFactory.decodeByteArray(data, 0, data.length, o);
+                    if (o.outWidth <= 0 || o.outHeight <= 0) return;
+                    o.inJustDecodeBounds = false;
+                    o.inSampleSize = AvatarPick.sampleSizeFor(
+                            o.outWidth, o.outHeight, ProfileAvatar.MAX_PX);
+                    o.inPreferredConfig = Bitmap.Config.RGB_565;
+                    bmp = BitmapFactory.decodeByteArray(data, 0, data.length, o);
+                    if (bmp == null) return;
+                } catch (Exception e) {
+                    return; // unduhan/decode gagal — tetap logo "M".
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+                if (bmp == null) return;
+                final boolean saved = ProfileAvatar.saveAvatar(
+                        BrowserActivity.this, pid, bmp);
+                bmp.recycle();
+                if (!saved) return;
+                prefs(pid).edit().putString(MainActivity.KEY_AVATAR_URL, url).apply();
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing() || isDestroyed()) return;
+                        invalidateAvatarCache();
+                        updateToolbar();
+                    }
+                });
+            }
+        }).start();
     }
 
     /** v1.5: WebView SELALU mode HP (User-Agent bawaan). Tombol MODE
@@ -1138,6 +1406,27 @@ public class BrowserActivity extends Activity {
             }
         });
 
+        // v1.8: baris atas horizontal — avatar (foto akun bila login,
+        // logo "M" bila belum) + kolom teks (nama, status, sub).
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        FrameLayout avatarBox = ProfileAvatar.avatarContainer(
+                this, pid, 40, avatarBoxBg(), 12, GREEN);
+        LinearLayout.LayoutParams avLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+        avLp.setMargins(0, 0, dp(10), 0);
+        avatarBox.setLayoutParams(avLp);
+        ProfileAvatar.refreshAvatarContainer(this, pid, loggedIn, avatarBox);
+        topRow.addView(avatarBox);
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams tcLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        textCol.setLayoutParams(tcLp);
+        topRow.addView(textCol);
+        row.addView(topRow);
+
         TextView nameView = new TextView(this);
         nameView.setText("Akun Muse " + pid + (pid == profileId ? "  (aktif)" : ""));
         nameView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
@@ -1145,7 +1434,7 @@ public class BrowserActivity extends Activity {
         nameView.setTextColor(pid == profileId ? GREEN : TEXT);
         nameView.setSingleLine(true);
         nameView.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        row.addView(nameView);
+        textCol.addView(nameView);
 
         TextView statusView = new TextView(this);
         statusView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
@@ -1164,7 +1453,7 @@ public class BrowserActivity extends Activity {
             statusView.setTextColor(MUTED);
             statusView.setText("Belum login");
         }
-        row.addView(statusView);
+        textCol.addView(statusView);
 
         TextView subView = new TextView(this);
         subView.setTypeface(Typeface.MONOSPACE);
@@ -1176,15 +1465,25 @@ public class BrowserActivity extends Activity {
         if (loggedIn && since > 0) {
             subView.setText("Login sejak " + new SimpleDateFormat("HH:mm",
                     Locale.getDefault()).format(new Date(since)));
-            row.addView(subView);
+            textCol.addView(subView);
         } else if (!loggedIn) {
             String hist = p.getString(MainActivity.KEY_LOGIN_HISTORY, "");
             if (hist != null && !hist.isEmpty()) {
                 subView.setText("Terakhir login: " + hist.split("\\|")[0]);
-                row.addView(subView);
+                textCol.addView(subView);
             }
         }
         return row;
+    }
+
+    /** Latar kotak avatar di dialog (hijau tua + border hijau, sama
+     *  dengan logo toolbar) — dipakai avatarContainer v1.8. */
+    private GradientDrawable avatarBoxBg() {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(0xFF0F2A1E);
+        d.setStroke(dp(2), GREEN);
+        d.setCornerRadius(0);
+        return d;
     }
 
     private void startPickerTimer() {
