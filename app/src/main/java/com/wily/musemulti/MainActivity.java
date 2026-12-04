@@ -212,6 +212,10 @@ public class MainActivity extends Activity {
     public static final String KEY_PROFILE_COUNT = "profile_count";
     // v1.5 tema: "system" (default, ikuti sistem HP) / "dark" / "light".
     public static final String KEY_THEME = "theme";
+    // v2.3: id profil yang sedang dibuka di browser (ditulis
+    // BrowserActivity.onCreate + switchProfile, dihapus di onDestroy) —
+    // kartu profil itu menampilkan "(aktif)" realtime di halaman awal.
+    public static final String KEY_ACTIVE_PROFILE = "active_profile";
     public static final String HOME_URL = "https://muse.ai";
 
     // Palet tema v1.5 — field instance (bukan static final) supaya bisa
@@ -334,6 +338,12 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         resolveTheme();
+        // v2.3: proses baru = tidak ada browser yang terbuka — hapus
+        // penanda aktif basi (mis. proses mati saat browser terbuka).
+        // BrowserActivity yang masih hidup menulis ulang penandanya
+        // sendiri di onCreate.
+        getSharedPreferences(PREF_SETTINGS, MODE_PRIVATE)
+                .edit().remove(KEY_ACTIVE_PROFILE).apply();
 
         // v1.7: FrameLayout — background gambar di DASAR, scrim di atasnya,
         // ScrollView (konten) paling atas. Urutan addView menentukan
@@ -1132,8 +1142,10 @@ public class MainActivity extends Activity {
             if (counts[i] >= 0 || pcts[i] >= 0) { any = true; break; }
         }
         if (!any) {
+            // v2.3: sub dipendekkan ("buka halaman akun") supaya muat
+            // penuh di setengah lebar HP 390px tanpa terpotong elipsis.
             return statCell(iconRes, "—", label,
-                    "buka halaman akun untuk deteksi", 20);
+                    "buka halaman akun", 20);
         }
         long[] t = ProfileStats.sumTokenTotals(counts, pcts);
         if (t[0] > 0 && t[1] >= 0) {
@@ -1746,7 +1758,22 @@ public class MainActivity extends Activity {
         nameRow.setOrientation(LinearLayout.HORIZONTAL);
         nameRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView nameView = new TextView(this);
-        nameView.setText(name);
+        // v2.3: kartu profil yang sedang dibuka di browser ditandai
+        // "(aktif)" hijau di samping nama (realtime, dari
+        // KEY_ACTIVE_PROFILE yang ditulis BrowserActivity).
+        boolean isOpen = getSharedPreferences(PREF_SETTINGS, MODE_PRIVATE)
+                .getInt(KEY_ACTIVE_PROFILE, -1) == profileId;
+        if (isOpen) {
+            String full = name + "  (aktif)";
+            android.text.SpannableString ss =
+                    new android.text.SpannableString(full);
+            ss.setSpan(new android.text.style.ForegroundColorSpan(GREEN),
+                    name.length(), full.length(),
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            nameView.setText(ss);
+        } else {
+            nameView.setText(name);
+        }
         nameView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         nameView.setTextSize(18);
         nameView.setTextColor(TEXT);

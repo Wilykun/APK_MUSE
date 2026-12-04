@@ -31,6 +31,7 @@ import android.widget.ImageView;
 import android.widget.ScrollView;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -496,6 +497,47 @@ public class BrowserActivity extends Activity {
         }
     };
     private boolean switching = false;
+    // v2.3: PINDAH AKUN — LAYAR KOSONG + "KESALAHAN APLIKASI" (bukti video
+    // HP Wily 4 Des 2026 ~08:19 WIB): switch lama menghapus SEMUA
+    // (removeAllCookies + WebStorage.deleteAllData() yang ASYNC tanpa
+    // callback + clearCache + clearHistory) lalu langsung load URL — halaman
+    // dimuat dingin (layar hitam lama) dan SPA muse.ai kehilangan state
+    // tersimpannya sehingga menabrak error boundary "Kesalahan Aplikasi".
+    // Perbaikan:
+    //  - switch HANYA membersihkan COOKIE (clearCookiesOnly, tunggu
+    //    callback removeAllCookies); WebStorage/localStorage + cache
+    //    TIDAK LAGI dihapus saat switch — halaman dimuat cepat dari cache
+    //    dan SPA tidak kehilangan state. Isolasi sesi tetap lewat cookie
+    //    (itu yang menentukan akun login). clearWebViewData (penuh) TETAP
+    //    dipakai buka profil dari halaman awal (onCreate, v2.1).
+    //  - Overlay loading "Beralih ke <nama>..." menutupi WebView selama
+    //    switch (switchOverlay) — jangan biarkan layar hitam kosong tanpa
+    //    kabar, dan jangan biarkan chat lama (profil sebelumnya) mengintip
+    //    di balik toolbar baru.
+    //  - Deteksi "Kesalahan Aplikasi" sesudah load (ERROR_CHECK_JS,
+    //    langsung + tunda 1,5 dtk): bila muncul, reload OTOMATIS SEKALI
+    //    per load (appErrorReloadedThisLoad). Bila masih error, tombol
+    //    "Muat ulang" bawaan halaman yang bekerja.
+    //  - Penanda profil aktif di toolbar: titik hijau di sudut avatar
+    //    (toolbarActiveDot) + "(aktif)" hijau di samping nama
+    //    (updateToolbar) — selalu benar karena toolbar selalu menampilkan
+    //    profil yang sedang dibuka.
+    private LinearLayout switchOverlay;
+    private TextView switchOverlayText;
+    private android.os.Handler switchHandler = new android.os.Handler();
+    private android.os.Handler appErrorHandler = new android.os.Handler();
+    private boolean appErrorReloadedThisLoad = false;
+    private int pageLoadSeq = 0;
+    private View toolbarActiveDot;
+    private FrameLayout toolbarLogoBox;
+    // v2.3: deteksi halaman error SPA muse.ai — '1' bila teks halaman
+    // mengandung "Kesalahan Aplikasi", '0' bila tidak / body belum ada.
+    // (Penanda untuk tes Node: ERROR_CHECK_JS_BEGIN/END)
+    private static final String ERROR_CHECK_JS =
+            // ERROR_CHECK_JS_BEGIN
+            "(function(){try{var t=(document.body&&document.body.innerText)||'';"
+            + "return t.indexOf('Kesalahan Aplikasi')>=0?'1':'0';}catch(e){return '0';}})()";
+            // ERROR_CHECK_JS_END
     // v2.1: GUARD MODE GELAP + SERIALISASI TEMA — ganti total pendekatan
     // v2.0 (bukti video HP Wily 4 Des 2026 ~06:09 WIB): filter invert
     // v2.0 BISA bekerja (satu frame gelap) tapi TIDAK MENETAP — kalah
@@ -659,6 +701,9 @@ public class BrowserActivity extends Activity {
         profileId = getIntent().getIntExtra("profileId", 1);
         profileName = getIntent().getStringExtra("profileName");
         if (profileName == null) profileName = "Akun Muse " + profileId;
+        // v2.3: profil ini sedang dibuka di browser — tandai aktif
+        // (kartu MainActivity menampilkan "(aktif)" realtime).
+        setActiveProfileMarker(profileId);
 
         root = new FrameLayout(this);
         root.setBackgroundColor(BG);
@@ -674,6 +719,15 @@ public class BrowserActivity extends Activity {
         toolbar.setPadding(dp(12), dp(10), dp(12), dp(10));
         toolbarView = toolbar; // v2.0: ganti tema di tempat.
 
+        // v2.3: logo + foto avatar dibungkus FrameLayout (logoBox) supaya
+        // titik hijau "aktif" bisa menempel di sudut kanan-bawah avatar —
+        // penanda profil yang sedang dibuka (selalu benar di toolbar ini).
+        FrameLayout logoBox = new FrameLayout(this);
+        LinearLayout.LayoutParams logoBoxLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+        logoBoxLp.setMargins(0, 0, dp(10), 0);
+        logoBox.setLayoutParams(logoBoxLp);
+        toolbarLogoBox = logoBox;
+
         TextView logo = new TextView(this);
         logo.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         logo.setTextSize(14);
@@ -685,12 +739,11 @@ public class BrowserActivity extends Activity {
         logoBg.setCornerRadius(0);
         logoBgDrawable = logoBg; // v2.0: ganti tema di tempat.
         logo.setBackground(logoBg);
-        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(40), dp(40));
-        logoLp.setMargins(0, 0, dp(10), 0);
-        logo.setLayoutParams(logoLp);
+        logo.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         // Teks logo diisi di updateToolbar() (M1..M5, ikut ganti profil).
         logo.setId(View.generateViewId());
-        toolbar.addView(logo);
+        logoBox.addView(logo);
         toolbarLogo = logo;
 
         // v1.8: foto avatar akun (40x40) di posisi yang sama dengan logo
@@ -702,10 +755,24 @@ public class BrowserActivity extends Activity {
         toolbarLogoImg.setBackground(logoBg);
         toolbarLogoImg.setPadding(dp(2), dp(2), dp(2), dp(2));
         toolbarLogoImg.setVisibility(View.GONE);
-        LinearLayout.LayoutParams logoImgLp = new LinearLayout.LayoutParams(dp(40), dp(40));
-        logoImgLp.setMargins(0, 0, dp(10), 0);
-        toolbarLogoImg.setLayoutParams(logoImgLp);
-        toolbar.addView(toolbarLogoImg);
+        toolbarLogoImg.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        logoBox.addView(toolbarLogoImg);
+
+        // v2.3: titik hijau "aktif" di sudut kanan-bawah avatar toolbar —
+        // profil yang tampil di browser ini adalah profil aktif.
+        View dot = new View(this);
+        GradientDrawable dotBg = new GradientDrawable();
+        dotBg.setShape(GradientDrawable.OVAL);
+        dotBg.setColor(GREEN);
+        dotBg.setStroke(dp(1), TOOLBAR_BG);
+        dot.setBackground(dotBg);
+        FrameLayout.LayoutParams dotLp = new FrameLayout.LayoutParams(dp(10), dp(10));
+        dotLp.gravity = android.view.Gravity.END | android.view.Gravity.BOTTOM;
+        dot.setLayoutParams(dotLp);
+        logoBox.addView(dot);
+        toolbarActiveDot = dot;
+        toolbar.addView(logoBox);
 
         LinearLayout titleCol = new LinearLayout(this);
         titleCol.setOrientation(LinearLayout.VERTICAL);
@@ -804,6 +871,15 @@ public class BrowserActivity extends Activity {
         errorView = buildErrorView();
         errorView.setVisibility(View.GONE);
         webFrame.addView(errorView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // v2.3: overlay loading saat PINDAH AKUN — menutupi WebView
+        // selama switch (chat lama + layar hitam tidak mengintip),
+        // spinner + teks "Beralih ke <nama>...". Disembunyikan di
+        // onPageFinished / saat error. Dibangun di sini supaya selalu
+        // ada di atas WebView (urutan addView = z-order).
+        switchOverlay = buildSwitchOverlay();
+        switchOverlay.setVisibility(View.GONE);
+        webFrame.addView(switchOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         col.addView(webFrame);
 
@@ -1055,6 +1131,11 @@ public class BrowserActivity extends Activity {
             if (errorTitle != null) errorTitle.setTextColor(TEXT);
             if (errorReason != null) errorReason.setTextColor(MUTED);
         }
+        // v2.3: overlay pindah akun ikut tema (dibangun sekali di onCreate).
+        if (switchOverlay != null) {
+            switchOverlay.setBackgroundColor(BG);
+            if (switchOverlayText != null) switchOverlayText.setTextColor(TEXT);
+        }
         updateThemeIcon();
         if (menuPanel != null) buildMenuItems();
         updateToolbar();
@@ -1199,7 +1280,19 @@ public class BrowserActivity extends Activity {
         // v1.8: logo toolbar = foto avatar bila sudah login dan file avatar
         // ada, logo "M" bila belum login / tidak ada avatar.
         refreshToolbarAvatar();
-        if (toolbarTitle != null) toolbarTitle.setText(profileName);
+        // v2.3: penanda profil AKTIF di toolbar — nama + "  (aktif)" hijau
+        // (profil yang tampil di browser ini adalah yang sedang dipakai).
+        // Titik hijau di sudut avatar (toolbarActiveDot) selalu tampil.
+        if (toolbarTitle != null) {
+            String full = profileName + "  (aktif)";
+            android.text.SpannableString ss =
+                    new android.text.SpannableString(full);
+            ss.setSpan(new android.text.style.ForegroundColorSpan(GREEN),
+                    profileName.length(), full.length(),
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            toolbarTitle.setText(ss);
+        }
+        if (toolbarActiveDot != null) toolbarActiveDot.setVisibility(View.VISIBLE);
         // v1.5: MODE HP/PC dihapus — WebView selalu mode HP.
         if (toolbarSub != null) {
             toolbarSub.setText("M" + profileId + "  •  muse.ai");
@@ -1374,6 +1467,10 @@ public class BrowserActivity extends Activity {
                 // akan ditampilkan ulang oleh onReceivedError).
                 pageLoadFailed = false;
                 hideErrorView();
+                // v2.3: load baru = kesempatan reload error baru (sekali).
+                pageLoadSeq++;
+                appErrorReloadedThisLoad = false;
+                appErrorHandler.removeCallbacks(appErrorCheckRunnable);
                 // v1.9: batalkan retry avatar halaman sebelumnya.
                 avatarRetryHandler.removeCallbacks(avatarRetryRunnable);
                 // v2.1: batalkan guard gelap/terang + retry token halaman
@@ -1393,11 +1490,20 @@ public class BrowserActivity extends Activity {
                 if (pageLoadFailed) return;
                 if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
                     loadRetryCount = 0; // load sukses — reset hitungan retry.
+                    // v2.3: halaman selesai dimuat — overlay pindah akun
+                    // boleh turun (bila sedang tampil).
+                    hideSwitchOverlay();
                     prefs(profileId).edit()
                             .putString(MainActivity.KEY_LAST_URL, url)
                             .putLong(MainActivity.KEY_LAST_OPENED, System.currentTimeMillis())
                             .apply();
                     saveCookies(profileId);
+                    // v2.3: SPA muse.ai bisa menabrak error boundary
+                    // "Kesalahan Aplikasi" sesudah load (bukti HP Wily) —
+                    // cek sekarang + tunda 1,5 dtk (render SPA bisa telat),
+                    // reload OTOMATIS SEKALI bila ketemu.
+                    checkAppErrorNow();
+                    scheduleAppErrorCheck();
                     // v2.0: tema web diterapkan ulang tiap halaman selesai
                     // dimuat (gelap/terang + guard periodik v2.1).
                     applyWebTheme();
@@ -1531,6 +1637,8 @@ public class BrowserActivity extends Activity {
 
     private void showError(String title, String reason) {
         if (errorView == null) return;
+        // v2.3: overlay pindah akun tidak boleh menutupi tampilan error.
+        hideSwitchOverlay();
         if (errorTitle != null) errorTitle.setText(title);
         if (errorReason != null) errorReason.setText(reason);
         errorView.setVisibility(View.VISIBLE);
@@ -2158,36 +2266,172 @@ public class BrowserActivity extends Activity {
         });
     }
 
-    /** Ganti profil: simpan -> bersihkan (tunggu) -> pulihkan -> load URL tujuan. */
+    /** v2.3: HANYA hapus COOKIE (sesi), tunggu callback removeAllCookies.
+     *  Dipakai PINDAH AKUN — WebStorage/localStorage + cache TIDAK
+     *  disentuh supaya halaman dimuat cepat dari cache dan SPA muse.ai
+     *  tidak kehilangan state (itu yang dulu memicu layar hitam lama +
+     *  "Kesalahan Aplikasi"). Isolasi sesi tetap terjaga: akun login
+     *  ditentukan cookie, dan cookie lama sudah bersih sebelum cookie
+     *  target dipulihkan. */
+    private void clearCookiesOnly(final Runnable after) {
+        CookieManager cm = CookieManager.getInstance();
+        cm.removeAllCookies(new ValueCallback<Boolean>() {
+            @Override
+            public void onReceiveValue(Boolean value) {
+                CookieManager.getInstance().flush();
+                if (after != null) after.run();
+            }
+        });
+    }
+
+    /** v2.3: overlay loading saat PINDAH AKUN — latar BG tidak transparan
+     *  (menutupi chat lama + layar hitam WebView), spinner + teks.
+     *  Dibangun sekali di onCreate (lihat webFrame), dipakai ulang. */
+    private LinearLayout buildSwitchOverlay() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(android.view.Gravity.CENTER);
+        box.setBackgroundColor(BG);
+        box.setPadding(dp(24), dp(24), dp(24), dp(24));
+        ProgressBar spin = new ProgressBar(this);
+        spin.setIndeterminate(true);
+        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(dp(48), dp(48));
+        spLp.gravity = android.view.Gravity.CENTER_HORIZONTAL;
+        spLp.setMargins(0, 0, 0, dp(12));
+        spin.setLayoutParams(spLp);
+        box.addView(spin);
+        TextView t = new TextView(this);
+        t.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        t.setTextSize(13);
+        t.setTextColor(TEXT);
+        t.setGravity(android.view.Gravity.CENTER);
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        box.addView(t);
+        switchOverlayText = t;
+        return box;
+    }
+
+    private void showSwitchOverlay(String targetName) {
+        if (switchOverlay == null) return;
+        if (switchOverlayText != null) {
+            switchOverlayText.setText("Beralih ke " + targetName + "...");
+        }
+        switchOverlay.setVisibility(View.VISIBLE);
+        // Overlay harus di atas WebView (z-order = urutan addView) —
+        // bringToFront menjaga bila errorView sempat naik.
+        switchOverlay.bringToFront();
+    }
+
+    private void hideSwitchOverlay() {
+        if (switchOverlay != null) switchOverlay.setVisibility(View.GONE);
+    }
+
+    /** v2.3: cek SEKARANG apakah halaman menampilkan error boundary SPA
+     *  muse.ai ("Kesalahan Aplikasi"). Bila ya dan belum pernah reload
+     *  untuk load ini, reload OTOMATIS SEKALI. */
+    private void checkAppErrorNow() {
+        if (webView == null || appErrorReloadedThisLoad || pageLoadFailed) return;
+        try {
+            webView.evaluateJavascript(ERROR_CHECK_JS, new ValueCallback<String>() {
+                @Override public void onReceiveValue(String value) {
+                    if (webView == null || isFinishing() || isDestroyed()) return;
+                    if (appErrorReloadedThisLoad || pageLoadFailed) return;
+                    boolean err = value != null
+                            && value.replace("\"", "").trim().equals("1");
+                    if (!err) return;
+                    appErrorReloadedThisLoad = true;
+                    webView.reload();
+                }
+            });
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** v2.3: cek tunda 1,5 detik sesudah load — error boundary SPA bisa
+     *  muncul belakangan (render async). Dijaga appErrorCheckSeq supaya
+     *  cek dari load lama tidak me-reload halaman baru. */
+    private int appErrorCheckSeq = -1;
+    private final Runnable appErrorCheckRunnable = new Runnable() {
+        @Override public void run() {
+            if (appErrorCheckSeq != pageLoadSeq) return; // load sudah berganti
+            checkAppErrorNow();
+        }
+    };
+
+    private void scheduleAppErrorCheck() {
+        appErrorCheckSeq = pageLoadSeq;
+        appErrorHandler.removeCallbacks(appErrorCheckRunnable);
+        appErrorHandler.postDelayed(appErrorCheckRunnable, 1500);
+    }
+
+    /** v2.3: Ganti profil — simpan -> bersihkan HANYA COOKIE (tunggu
+     *  callback) -> pulihkan -> jeda singkat -> load URL tujuan.
+     *  WebStorage + cache TIDAK LAGI dihapus saat switch (dulu itu yang
+     *  bikin halaman dimuat dingin + SPA menabrak "Kesalahan Aplikasi").
+     *  Overlay loading "Beralih ke <nama>..." tampil selama proses;
+     *  switching=false sesudah load dimulai. Guard try/catch supaya
+     *  switching tidak pernah nyangkut true bila ada yang gagal. */
     private void switchProfile(final int targetId) {
         if (switching || targetId == profileId) return;
         switching = true;
         // v1.9: batalkan retry avatar profil lama.
         avatarRetryHandler.removeCallbacks(avatarRetryRunnable);
+        appErrorHandler.removeCallbacks(appErrorCheckRunnable);
         loadRetryCount = 0; // profil baru = hitungan retry baru.
-        Toast.makeText(this, "Menyimpan sesi " + profileName + "...", Toast.LENGTH_SHORT).show();
-        saveCookies(profileId);
-        // v2.0: nama tampil custom bila pernah diubah pengguna.
         final String targetName = MainActivity.getProfileName(this, targetId);
-        clearWebViewData(new Runnable() {
+        showSwitchOverlay(targetName);
+        try {
+            saveCookies(profileId);
+        } catch (Exception ignored) {
+        }
+        clearCookiesOnly(new Runnable() {
             @Override
             public void run() {
                 restoreCookies(targetId, new Runnable() {
                     @Override
                     public void run() {
-                        profileId = targetId;
-                        profileName = targetName;
-                        applyMode();
-                        updateToolbar();
-                        // v1.7: lewat helper — koneksi diperiksa dulu.
-                        loadCurrentProfileUrl();
-                        Toast.makeText(BrowserActivity.this,
-                                "Beralih ke " + targetName, Toast.LENGTH_SHORT).show();
-                        switching = false;
+                        // Jeda singkat: cookie target benar-benar menetap
+                        // (flush) sebelum URL dimuat.
+                        switchHandler.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (isFinishing() || isDestroyed() || webView == null) {
+                                    switching = false;
+                                    hideSwitchOverlay();
+                                    return;
+                                }
+                                try {
+                                    profileId = targetId;
+                                    profileName = targetName;
+                                    setActiveProfileMarker(targetId);
+                                    applyMode();
+                                    updateToolbar();
+                                    // v1.7: lewat helper — koneksi diperiksa dulu.
+                                    loadCurrentProfileUrl();
+                                } catch (Exception ignored) {
+                                    hideSwitchOverlay();
+                                } finally {
+                                    switching = false;
+                                }
+                            }
+                        }, 400);
                     }
                 });
             }
         });
+    }
+
+    /** v2.3: tandai profil yang sedang dibuka di browser (dibaca kartu
+     *  MainActivity — "(aktif)" realtime). Dihapus di onDestroy. */
+    private void setActiveProfileMarker(int id) {
+        getSharedPreferences(MainActivity.PREF_SETTINGS, MODE_PRIVATE)
+                .edit().putInt(MainActivity.KEY_ACTIVE_PROFILE, id).apply();
+    }
+
+    private void clearActiveProfileMarker() {
+        getSharedPreferences(MainActivity.PREF_SETTINGS, MODE_PRIVATE)
+                .edit().remove(MainActivity.KEY_ACTIVE_PROFILE).apply();
     }
 
     private void showProfilePicker() {
@@ -2484,6 +2728,11 @@ public class BrowserActivity extends Activity {
         cancelDarkGuards();
         tokenPeriodicHandler.removeCallbacks(tokenPeriodicRunnable);
         tokenRetryHandler.removeCallbacks(tokenRetryRunnable);
+        // v2.3: batalkan jeda switch + cek error tunda; browser ditutup
+        // -> tidak ada lagi profil aktif.
+        switchHandler.removeCallbacksAndMessages(null);
+        appErrorHandler.removeCallbacksAndMessages(null);
+        clearActiveProfileMarker();
         if (webView != null) {
             webView.destroy();
             webView = null;
