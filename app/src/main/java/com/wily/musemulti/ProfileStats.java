@@ -65,6 +65,87 @@ public final class ProfileStats {
     }
 
     /**
+     * v2.2: urai hasil TOKEN_JS berbentuk "FC|FP|XC|XP" (Token Gratis:
+     * jumlah+% ; Token Tambahan: jumlah+%) — masing-masing boleh kosong.
+     * Kembalikan long[4] = {freeCount, freePct, extraCount, extraPct};
+     * -1 berarti tidak diketahui. Validasi sama seperti parseTokenResult
+     * (count 0..1 triliun, pct 0..100). Format lama 2 kolom "C|P"
+     * (v2.0–v2.1) tetap diterima dan dibaca sebagai Token Gratis saja
+     * (extra -1). Input null/kosong/rusak -> {-1,-1,-1,-1}. Tidak
+     * pernah throw.
+     */
+    public static long[] parseTokenResult2(String raw) {
+        long[] out = new long[] { UNKNOWN_COUNT, UNKNOWN_PCT,
+                UNKNOWN_COUNT, UNKNOWN_PCT };
+        if (raw == null) return out;
+        String v = AvatarPick.unescapeJsString(raw).trim();
+        if (v.isEmpty()) return out;
+        String[] parts = v.split("\\|", -1);
+        out[0] = parseTokenPart(parts, 0);
+        out[1] = parseTokenPart(parts, 1);
+        out[2] = parseTokenPart(parts, 2);
+        out[3] = parseTokenPart(parts, 3);
+        return out;
+    }
+
+    /** Satu kolom angka hasil TOKEN_JS: -1 bila kosong / bukan angka /
+     *  di luar rentang (count 0..1 triliun, pct 0..100 — kolom 0 dan 2
+     *  adalah count, kolom 1 dan 3 adalah pct). */
+    private static long parseTokenPart(String[] parts, int idx) {
+        if (idx >= parts.length) return -1;
+        try {
+            long n = Long.parseLong(parts[idx].trim());
+            if (idx == 0 || idx == 2) {
+                if (n >= 0 && n <= 1000000000000L) return n;
+            } else {
+                if (n >= 0 && n <= 100) return n;
+            }
+        } catch (NumberFormatException ignored) {}
+        return -1;
+    }
+
+    /**
+     * v2.2: jumlahkan token SEMUA akun untuk box STATISTIK (total Token
+     * Gratis / total Token Tambahan). counts[i] = jumlah tersisa akun
+     * ke-i (-1 = tidak diketahui), pcts[i] = % tersisa (-1 = tidak
+     * diketahui), kedua array sama panjang (akun tanpa data dilewati).
+     * Kembalikan long[2] = {totalCount, overallPct}:
+     *  - totalCount = jumlah semua count yang diketahui (0 bila tidak
+     *    ada yang diketahui).
+     *  - overallPct = % tersisa KESELURUHAN dari data nyata: tiap akun
+     *    yang count DAN pct-nya diketahui (1..100) punya total implisit
+     *    = count*100/pct; overall = round(100 * totalTersisa /
+     *    totalImplisit). pct 0 (habis) tidak punya total implisit
+     *    hingga — akun itu masuk totalCount tapi tidak ke penyebut.
+     *    -1 bila tidak ada akun yang bisa dihitung persennya.
+     * Tidak pernah throw, tidak pernah mengarang angka.
+     */
+    public static long[] sumTokenTotals(long[] counts, int[] pcts) {
+        long[] out = new long[] { 0, UNKNOWN_PCT };
+        if (counts == null || pcts == null) return out;
+        int n = Math.min(counts.length, pcts.length);
+        long totalRemaining = 0;
+        double totalImplied = 0;
+        boolean anyPct = false;
+        for (int i = 0; i < n; i++) {
+            long c = counts[i];
+            int p = pcts[i];
+            if (c >= 0) totalRemaining += c;
+            if (c >= 0 && p >= 1 && p <= 100) {
+                totalImplied += (double) c * 100.0 / (double) p;
+                anyPct = true;
+            }
+        }
+        out[0] = totalRemaining;
+        if (anyPct && totalImplied > 0) {
+            out[1] = Math.round(100.0 * (double) totalRemaining / totalImplied);
+            if (out[1] < 0) out[1] = 0;
+            if (out[1] > 100) out[1] = 100;
+        }
+        return out;
+    }
+
+    /**
      * Urai hasil TOKEN_JS berbentuk "COUNT|PCT" (keduanya boleh kosong).
      * Kembalikan long[2] = {count, pct}; -1 berarti tidak diketahui.
      * Validasi: count 0..1.000.000.000.000 (1 triliun — di atas itu

@@ -142,6 +142,12 @@ import java.util.Map;
  * mewarisi cookie profil lain lewat CookieManager singleton, sehingga
  * "Akun Muse 2" kosong malah login sebagai Muse 1 dan Total Cookie
  * jadi dobel 30); (5) dialog "Pindah profil" ikut tema aplikasi.
+ * v2.2 (permintaan Wily, 4 Des 2026 ~07:53 WIB): akun Muse punya DUA
+ * jenis token — TOKEN_JS kini mengembalikan "FC|FP|XC|XP" (Token Gratis
+ * vs Token Tambahan, dibedakan kata gratis/free vs tambahan/additional/
+ * extra/bonus/topup), disimpan per profil per jenis; kartu profil
+ * menampilkan dua baris + bar limit; STATISTIK menampilkan TOTAL kedua
+ * jenis token semua akun (bukan satu akun).
  */
 public class BrowserActivity extends Activity {
 
@@ -342,35 +348,35 @@ public class BrowserActivity extends Activity {
             + "try{if(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches)return '1';}catch(e){}"
             + "return '0';}catch(e){return '0';}})()";
             // DARK_STATE_JS_END
-    // v2.0: TOKEN GRATIS — deteksi pemakaian token paket gratis dari
-    // indikator di halaman yang SEDANG dimuat (TIDAK navigasi ke halaman
-    // settings, TIDAK baca isi chat/pesan). Mengembalikan "COUNT|PCT"
-    // (keduanya boleh kosong):
+    // v2.2: TOKEN GRATIS vs TOKEN TAMBAHAN — deteksi DUA indikator dari
+    // konteks kata di sekitarnya ("gratis"/"free" -> Token Gratis;
+    // "tambahan"/"additional"/"extra"/"bonus"/"topup" -> Token Tambahan).
+    // Mengembalikan "FC|FP|XC|XP" (jumlah+% gratis, jumlah+% tambahan;
+    // masing-masing boleh kosong):
     //  - Progress bar: [role=progressbar]/<progress> dengan
     //    aria-valuenow/max — arah dibaca dari label/teks sekitar
     //    ("tersisa"/"remaining"/"left" = % sisa; "terpakai"/"used" =
-    //    100 - %; tanpa kata arah = dianggap % terpakai).
-    //  - Kata kunci (v2.1, diperluas — penyebab v2.0 tidak terdeteksi:
-    //    indikator hampir pasti TIDAK ADA di halaman chat, kemungkinan di
-    //    balik menu avatar/akun situs atau memakai kata lain): hitungan =
-    //    token/credit/credits/kuota/quota + angka (suffix K/M/B/ribu/juta/
-    //    miliar); % = angka + "%" bila teks mengandung kata hitungan, kata
-    //    arah (tersisa/remaining/terpakai/used), atau berada di dekat
-    //    tombol/menu avatar/profil/akun (class/id/aria-label/title
-    //    avatar/profile/profil/account/akun/settings/pengaturan/usage),
-    //    atau mengandung kata konteks + kata arah (mis. "Free plan —
-    //    75% remaining"). Kata konteks tambahan: free/gratis/premium/
-    //    plan/paket/sisa.
+    //    100 - %; tanpa kata arah = dianggap % terpakai); jenis dibaca
+    //    dari kata konteks (FREEW vs XW, default gratis).
+    //  - Kata kunci hitungan = token/credit/credits/kuota/quota + angka
+    //    (suffix K/M/B/ribu/juta/miliar); % = angka + "%" bila teks
+    //    mengandung kata hitungan, kata arah, atau berada di dekat
+    //    tombol/menu avatar/profil/akun — atau jenisnya terbaca dari
+    //    teks elemen sendiri. Bila jenis tidak terbaca dari elemen
+    //    sendiri, dicari di teks induk (2 tingkat ke atas); bila tetap
+    //    tidak ada kata jenis tapi ada kata hitungan -> dianggap GRATIS
+    //    (paket gratis adalah paket bawaan akun).
     //    Elemen harga (Rp/IDR/$ + angka) DILEWATI (bukan token).
-    //  - Teks: elemen pendek (<160 karakter) — mis. "1,250,000 token
-    //    tersisa", "1.5M tokens left", "sisa token: 850K", "75% token
-    //    tersisa", "850K credit left". Elemen di dalam wadah chat/pesan
-    //    (class message/chat/bubble/conversation) DILEWATI supaya teks
-    //    chat yang kebetulan menyebut "token" tidak ikut terhitung. Bila
-    //    beberapa elemen cocok, yang teksnya PALING PENDEK yang dipakai.
+    //  - Teks: elemen pendek (<160 karakter) — mis. "Token gratis: 31M
+    //    (100% tersisa)", "Token tambahan: 5M • 60% tersisa", "850K
+    //    credit left". Elemen di dalam wadah chat/pesan (class
+    //    message/chat/bubble/conversation) DILEWATI supaya teks chat
+    //    yang kebetulan menyebut "token" tidak ikut terhitung. Bila
+    //    beberapa elemen cocok per jenis, yang teksnya PALING PENDEK
+    //    yang dipakai (per jenis, per count/%).
     //  - % tanpa kata arah dianggap % TERSISA (kecuali ada kata
     //    terpakai/used di teks yang sama -> 100 - %).
-    //  - Bila tidak ada yang ketemu -> "|": kartu tampil "—" (TIDAK
+    //  - Bila tidak ada yang ketemu -> "|||": kartu tampil "—" (TIDAK
     //    PERNAH angka palsu). (Penanda tes Node: TOKEN_JS_BEGIN/END)
     private static final String TOKEN_JS =
             // TOKEN_JS_BEGIN
@@ -381,6 +387,9 @@ public class BrowserActivity extends Activity {
             + "var USED=['terpakai','digunakan','used','usage','consumed','dipakai','pemakaian'];"
             + "var KEYNUM=['token','credit','credits','kuota','quota'];"
             + "var KEYANY=['token','credit','credits','kuota','quota','free','gratis','premium','plan','paket','sisa','remaining','used','terpakai','usage','pemakaian'];"
+            + "var FREEW=['gratis','free','paket gratis'];"
+            + "var XW=['tambahan','additional','extra','bonus','topup','top up','top-up','add-on','addon'];"
+            + "function kindOf(t){if(hasAny(t,XW))return 'x';if(hasAny(t,FREEW))return 'f';return '';}"
             + "function parseNum(raw){"
             + "var s=(raw||'').toLowerCase().replace(/\\s+/g,'');if(!s)return -1;"
             + "var mult=1;"
@@ -394,7 +403,7 @@ public class BrowserActivity extends Activity {
             + "else s=s.replace(/,/g,'');"
             + "var v=parseFloat(s);if(isNaN(v)||v<=0)return -1;"
             + "var n=Math.round(v*mult);if(n>1000000000000)return -1;return n;}"
-            + "var count=-1,pct=-1;"
+            + "var fc=-1,fp=-1,xc=-1,xp=-1;"
             + "var bars=document.querySelectorAll('[role=\"progressbar\"],progress');"
             + "for(var bi=0;bi<bars.length;bi++){var b=bars[bi];"
             + "var now=parseFloat(b.getAttribute('aria-valuenow')||b.getAttribute('value')||'');"
@@ -404,10 +413,10 @@ public class BrowserActivity extends Activity {
             + "var ctx=low((b.getAttribute('aria-label')||'')+' '+(b.getAttribute('aria-valuetext')||'')+' '+(b.getAttribute('title')||''));"
             + "var par=b.parentElement;if(par)ctx+=' '+low(par.textContent||'').substring(0,200);"
             + "if(!hasAny(ctx,KEYANY))continue;"
-            + "if(hasAny(ctx,REM))pct=Math.round(p);"
-            + "else pct=Math.round(100-p);"
-            + "break;}"
-            + "var bestCountTxt='',bestPctTxt='';"
+            + "var bk=kindOf(ctx);if(!bk)bk='f';"
+            + "var pv=hasAny(ctx,REM)?Math.round(p):Math.round(100-p);"
+            + "if(bk==='f'){if(fp<0)fp=pv;}else{if(xp<0)xp=pv;}}"
+            + "var bestCF='',bestPF='',bestCX='',bestPX='';"
             + "var els=document.querySelectorAll('body *');"
             + "for(var ei=0;ei<els.length;ei++){var el=els[ei];var tag=(el.tagName||'').toLowerCase();"
             + "if(tag==='script'||tag==='style'||tag==='noscript')continue;"
@@ -421,15 +430,21 @@ public class BrowserActivity extends Activity {
             + "var cl2=low((typeof p3.className==='string'?p3.className:'')+' '+(p3.id||'')+' '+(p3.getAttribute?p3.getAttribute('aria-label')||'':'')+' '+(p3.getAttribute?p3.getAttribute('title')||'':''));"
             + "if(cl2.indexOf('avatar')>=0||cl2.indexOf('profile')>=0||cl2.indexOf('profil')>=0||cl2.indexOf('account')>=0||cl2.indexOf('akun')>=0||cl2.indexOf('settings')>=0||cl2.indexOf('pengaturan')>=0||cl2.indexOf('usage')>=0||cl2.indexOf('pemakaian')>=0){nearAcct=true;break;}p3=p3.parentElement;}"
             + "if(!hasAny(lt,KEYNUM)&&!(nearAcct&&hasAny(lt,KEYANY))&&!(hasAny(lt,KEYANY)&&(hasAny(lt,REM)||hasAny(lt,USED))))continue;"
+            + "var k=kindOf(lt);var kSelf=k;"
+            + "if(!k){var pp=el.parentElement;for(var up3=0;up3<2&&pp;up3++){var pt=low(pp.textContent||'').substring(0,200);var kk=kindOf(pt);if(kk){k=kk;break;}pp=pp.parentElement;}}"
+            + "if(!k&&hasAny(lt,KEYNUM))k='f';"
+            + "if(!k)continue;"
             + "var pm=/([\\d.,]+)\\s*(k|m|b|ribu|juta|miliar|milyar)?\\s*(token|credit|credits|kuota|quota)/i.exec(t);"
             + "var pm2=/(token|credit|credits|kuota|quota)\\w*\\b.{0,20}?([\\d.,]+)\\s*(k|m|b|ribu|juta|miliar|milyar)?(?![\\d.,])(?!\\s*%)/i.exec(t);"
             + "var cand=pm?pm[1]+(pm[2]||''):'';if(!cand&&pm2)cand=pm2[2]+(pm2[3]||'');"
-            + "if(cand){var n2=parseNum(cand);if(n2>0&&(!bestCountTxt||t.length<bestCountTxt.length)){bestCountTxt=t;count=n2;}}"
+            + "if(cand){var n2=parseNum(cand);if(n2>0){if(k==='f'){if(!bestCF||t.length<bestCF.length){bestCF=t;fc=n2;}}else{if(!bestCX||t.length<bestCX.length){bestCX=t;xc=n2;}}}}"
             + "var pc=/(\\d+(?:[.,]\\d+)?)\\s*%/.exec(t);"
-            + "if(pc){var pv=parseFloat(pc[1].replace(',','.'));"
-            + "if(!isNaN(pv)&&pv>=0&&pv<=100&&(hasAny(lt,KEYNUM)||hasAny(lt,REM)||hasAny(lt,USED)||nearAcct)&&(!bestPctTxt||t.length<bestPctTxt.length)){bestPctTxt=t;"
-            + "if(hasAny(lt,USED))pct=Math.round(100-pv);else pct=Math.round(pv);}}}"
-            + "return (count>=0?String(count):'')+'|'+(pct>=0?String(pct):'');"
+            + "if(pc){var pv2=parseFloat(pc[1].replace(',','.'));"
+            + "if(!isNaN(pv2)&&pv2>=0&&pv2<=100&&(hasAny(lt,KEYNUM)||hasAny(lt,REM)||hasAny(lt,USED)||nearAcct||kSelf)){"
+            + "var pp2=hasAny(lt,USED)?Math.round(100-pv2):Math.round(pv2);"
+            + "if(k==='f'){if(!bestPF||t.length<bestPF.length){bestPF=t;fp=pp2;}}"
+            + "else{if(!bestPX||t.length<bestPX.length){bestPX=t;xp=pp2;}}}}}"
+            + "return (fc>=0?String(fc):'')+'|'+(fp>=0?String(fp):'')+'|'+(xc>=0?String(xc):'')+'|'+(xp>=0?String(xp):'');"
             + "})()";
             // TOKEN_JS_END
     // v2.0: IKON SITUS MUSE — cari <link rel=icon> / apple-touch-icon
@@ -1784,18 +1799,24 @@ public class BrowserActivity extends Activity {
     }
 
     /**
-     * v2.0: TOKEN GRATIS — pindai indikator pemakaian token di halaman
-     * yang SEDANG dimuat (TOKEN_JS: progress bar / teks token + %).
+     * v2.2: TOKEN GRATIS vs TOKEN TAMBAHAN — pindai dua indikator
+     * pemakaian token di halaman yang SEDANG dimuat (TOKEN_JS:
+     * "FC|FP|XC|XP" — progress bar / teks token + % per jenis).
      * Dijalankan tiap halaman selesai dimuat saat sudah login + sekali
      * lagi 3 detik kemudian (indikator bisa muncul belakangan di SPA),
      * dan tiap kali status berubah jadi login; v2.1: DITAMBAH pindai
      * periodik tiap 5 detik selama browser terbuka dan sudah login
      * (indikator bisa muncul saat pengguna membuka menu akun situs).
-     * Hasil disimpan PER PROFIL (KEY_TOKEN_COUNT / KEY_TOKEN_PCT /
-     * KEY_TOKEN_TIME). Bila TIDAK ketemu apa-apa, data lama TIDAK ditimpa
-     * dan kartu menampilkan "—" (TIDAK PERNAH angka palsu). Hanya teks
-     * persentase yang dibaca — isi chat/pesan TIDAK dibaca (TOKEN_JS
-     * melewati elemen di dalam wadah chat/pesan).
+     * Hasil disimpan PER PROFIL dan PER JENIS (KEY_TOKEN_COUNT/PCT/TIME
+     * untuk gratis, KEY_TOKEN_X_COUNT/PCT/TIME untuk tambahan). Jenis
+     * yang tidak ketemu di pindaian ini TIDAK menghapus data jenis itu
+     * yang tersimpan sebelumnya (indikatornya bisa ada di halaman/menu
+     * lain); di dalam satu jenis, nilai yang tidak ketemu menghapus
+     * pasangan usangnya supaya jumlah lama tidak dipasangkan dengan %
+     * baru (atau sebaliknya). Bila TIDAK ketemu apa-apa, data lama
+     * TIDAK ditimpa dan kartu menampilkan "—" (TIDAK PERNAH angka
+     * palsu). Hanya teks persentase yang dibaca — isi chat/pesan TIDAK
+     * dibaca (TOKEN_JS melewati elemen di dalam wadah chat/pesan).
      */
     private void fetchTokenUsage() {
         if (webView == null || tokenFetching) return;
@@ -1805,18 +1826,26 @@ public class BrowserActivity extends Activity {
             @Override public void onReceiveValue(String value) {
                 tokenFetching = false;
                 if (value == null) return;
-                long[] r = ProfileStats.parseTokenResult(value);
-                if (r[0] < 0 && r[1] < 0) return;
-                SharedPreferences.Editor e = prefs(pid).edit()
-                        .putLong(MainActivity.KEY_TOKEN_TIME,
-                                System.currentTimeMillis());
-                // Salah satu tidak diketahui -> hapus nilai lama yang
-                // berpasangan supaya jumlah usang tidak dipasangkan
-                // dengan % baru (atau sebaliknya).
-                if (r[0] >= 0) e.putLong(MainActivity.KEY_TOKEN_COUNT, r[0]);
-                else e.remove(MainActivity.KEY_TOKEN_COUNT);
-                if (r[1] >= 0) e.putInt(MainActivity.KEY_TOKEN_PCT, (int) r[1]);
-                else e.remove(MainActivity.KEY_TOKEN_PCT);
+                long[] r = ProfileStats.parseTokenResult2(value);
+                if (r[0] < 0 && r[1] < 0 && r[2] < 0 && r[3] < 0) return;
+                SharedPreferences.Editor e = prefs(pid).edit();
+                long now = System.currentTimeMillis();
+                // Token Gratis (kolom 0-1): hanya bila jenis ini ketemu.
+                if (r[0] >= 0 || r[1] >= 0) {
+                    if (r[0] >= 0) e.putLong(MainActivity.KEY_TOKEN_COUNT, r[0]);
+                    else e.remove(MainActivity.KEY_TOKEN_COUNT);
+                    if (r[1] >= 0) e.putInt(MainActivity.KEY_TOKEN_PCT, (int) r[1]);
+                    else e.remove(MainActivity.KEY_TOKEN_PCT);
+                    e.putLong(MainActivity.KEY_TOKEN_TIME, now);
+                }
+                // Token Tambahan (kolom 2-3): hanya bila jenis ini ketemu.
+                if (r[2] >= 0 || r[3] >= 0) {
+                    if (r[2] >= 0) e.putLong(MainActivity.KEY_TOKEN_X_COUNT, r[2]);
+                    else e.remove(MainActivity.KEY_TOKEN_X_COUNT);
+                    if (r[3] >= 0) e.putInt(MainActivity.KEY_TOKEN_X_PCT, (int) r[3]);
+                    else e.remove(MainActivity.KEY_TOKEN_X_PCT);
+                    e.putLong(MainActivity.KEY_TOKEN_X_TIME, now);
+                }
                 e.apply();
             }
         });

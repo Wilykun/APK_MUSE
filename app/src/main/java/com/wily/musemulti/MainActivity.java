@@ -59,10 +59,10 @@ import java.util.Locale;
  * (cewek berseragam pegang kamera, langit biru + awan, 828x1792, file
  * res/drawable/app_background.jpg) sebagai latar di belakang konten
  * (ImageView CENTER_CROP di dasar FrameLayout) + scrim di atas gambar,
- * di bawah konten: hitam 60% di MALAM, putih 60% di SIANG — supaya teks
- * tetap terbaca di kedua tema walau gambar langitnya terang. Kartu
- * memakai CARD semi-transparan (alpha E6, ~90%) supaya sedikit latar
- * terlihat tapi teks di kartu tetap kontras penuh. Bitmap di-decode
+ * di bawah konten: hitam 33% di MALAM, putih 28% di SIANG (v2.2, dulu
+ * 60% — gambar anime kini jelas kelihatan). Kartu memakai CARD
+ * semi-transparan (alpha CC, 80% — dulu E6 ~90%) supaya latar terlihat
+ * tapi teks di kartu tetap kontras penuh. Bitmap di-decode
  * sekali di onCreate sebagai RGB_565 (828x1792, ~3 MB) dan di-recycle
  * di onDestroy — scroll tetap halus, tidak OOM. BrowserActivity TIDAK
  * diubah (WebView menutupi layar penuh).
@@ -114,7 +114,18 @@ import java.util.Locale;
  * (latar kotak + piksel putih ikon jadi transparan); (d) SEMUA dialog
  * ikut tema aplikasi (themeDialog) — dulu dialog "Ubah Nama Profil"
  * putih di mode gelap dan teks inputnya hilang; (e) kartu Token Gratis
- * tampil juga di KARTU PROFIL dekat avatar (tokenLineText).
+ * tampil juga di KARTU PROFIL dekat avatar (tokenRowsBlock).
+ * v2.2 (permintaan Wily, 4 Des 2026 ~07:53–07:57 WIB): (a) Token Gratis
+ * vs Token Tambahan DIPISAH per akun (TOKEN_JS "FC|FP|XC|XP", dibedakan
+ * kata gratis/free vs tambahan/additional/extra/bonus/topup), masing-
+ * masing jumlah K/M/B + % + bar limit 0–100% di kartu profil;
+ * STATISTIK: box Token Gratis kini TOTAL semua akun (dulu satu akun —
+ * Wily bilang "salah") + box baru TOTAL TOKEN TAMBAHAN (total semua
+ * akun), sub "% tersisa keseluruhan"; (b) STATISTIK rata tengah +
+ * ikon SVG konteks (VectorDrawable, bukan emoji) di tiap box +
+ * baris token kartu profil; (c) tombol kartu akurat per state —
+ * sudah login "BUKA" + play, belum login "LOGIN" + ikon login;
+ * (d) background anime lebih kelihatan (scrim 33%/28%, kartu 80%).
  * Bukan aplikasi resmi Meta/Muse. Login manual oleh pengguna,
  * cookie/sesi hanya disimpan lokal di HP ini (SharedPreferences privat).
  */
@@ -173,6 +184,14 @@ public class MainActivity extends Activity {
     public static final String KEY_TOKEN_COUNT = "token_free_count";
     public static final String KEY_TOKEN_PCT = "token_free_pct";
     public static final String KEY_TOKEN_TIME = "token_free_time";
+    // v2.2: TOKEN TAMBAHAN per profil — sama seperti Token Gratis tapi
+    // untuk token tambahan (additional/extra/bonus/topup). Dipisah
+    // karena akun Muse punya dua jenis token (Wily, 4 Des 2026 ~07:53
+    // WIB): "gratis"/"free" -> Token Gratis, "tambahan"/"additional"/
+    // "extra"/"bonus"/"topup" -> Token Tambahan (lihat TOKEN_JS).
+    public static final String KEY_TOKEN_X_COUNT = "token_extra_count";
+    public static final String KEY_TOKEN_X_PCT = "token_extra_pct";
+    public static final String KEY_TOKEN_X_TIME = "token_extra_time";
     // v2.0: URL ikon situs muse.ai yang terakhir berhasil diunduh
     // (disimpan di PREF_SETTINGS, bukan per profil — satu situs, satu
     // ikon). File gambarnya files/muse_icon.png (lihat ProfileAvatar).
@@ -212,8 +231,8 @@ public class MainActivity extends Activity {
     private int RED_BORDER;
     private int RED_BG;
     private int PRIMARY_BTN_TEXT;
-    // v1.7: scrim di atas background gambar, di bawah konten — hitam 60%
-    // di MALAM, putih 60% di SIANG (lihat resolveTheme). Diisi resolveTheme().
+    // v2.2: scrim di atas background gambar, di bawah konten — hitam 33%
+    // di MALAM, putih 28% di SIANG (lihat resolveTheme). Diisi resolveTheme().
     private int SCRIM;
     private boolean appliedDark;
     private ImageButton themeBtn;
@@ -681,6 +700,9 @@ public class MainActivity extends Activity {
                 .remove(KEY_TOKEN_COUNT)
                 .remove(KEY_TOKEN_PCT)
                 .remove(KEY_TOKEN_TIME)
+                .remove(KEY_TOKEN_X_COUNT)
+                .remove(KEY_TOKEN_X_PCT)
+                .remove(KEY_TOKEN_X_TIME)
                 .remove(KEY_AVATAR_URL)
                 .apply();
         if (!manual) {
@@ -792,34 +814,39 @@ public class MainActivity extends Activity {
         statsContainer.addView(title);
 
         statsContainer.addView(statsGridRow(
-                statCell(String.valueOf(loggedIn) + "/" + total, "PROFIL LOGIN", null, 20),
-                statCell(String.valueOf(sesiAktif), "SESI AKTIF", null, 20)));
+                statCell(R.drawable.ic_user, String.valueOf(loggedIn) + "/" + total, "PROFIL LOGIN", null, 20),
+                statCell(R.drawable.ic_bolt, String.valueOf(sesiAktif), "SESI AKTIF", null, 20)));
         // v2.0: sub-label memperjelas bedanya Total Cookie (SEMUA cookie)
         // dengan Token Muse (hanya cookie sesi/auth) — dulu dua angka ini
         // membingungkan karena 13 vs 2 tanpa penjelasan.
         statsContainer.addView(statsGridRow(
-                statCell(String.valueOf(totalCookie), "TOTAL COOKIE", "semua cookie", 20),
-                statCell(String.valueOf(tokenMuse), "TOKEN MUSE", "cookie sesi/auth", 20)));
-        // v2.0: Token Gratis (per akun) + Login Hari Ini.
+                statCell(R.drawable.ic_cookie, String.valueOf(totalCookie), "TOTAL COOKIE", "semua cookie", 20),
+                statCell(R.drawable.ic_key, String.valueOf(tokenMuse), "TOKEN MUSE", "cookie sesi/auth", 20)));
+        // v2.2: Token Gratis (TOTAL semua akun) + Total Token Tambahan
+        // (TOTAL semua akun) sebaris; Login Hari Ini jadi kotak
+        // selebar penuh di bawahnya (tidak ada pasangan yang cocok).
         statsContainer.addView(statsGridRow(
                 tokenFreeCell(),
-                statCell(String.valueOf(loginsToday()), "LOGIN HARI INI",
-                        "kali login hari ini", 20)));
+                tokenExtraCell()));
+        statsContainer.addView(fullWidthStatCell(R.drawable.ic_calendar,
+                String.valueOf(loginsToday()), "LOGIN HARI INI",
+                "kali login hari ini", 20));
         // v2.0: Terakhir Login — kotak selebar penuh (tanggal + jam tidak
         // muat di setengah lebar HP).
         statsContainer.addView(lastLoginBox());
 
         // Total waktu login — kotak selebar penuh, nilainya berdetak
         // tiap 1 detik (statsTotalLoginTime di-update updateLoginTimers).
-        LinearLayout timeBox = fullWidthStatCell(
+        LinearLayout timeBox = fullWidthStatCell(R.drawable.ic_timer,
                 formatElapsed(totalLoginMillis()), "TOTAL WAKTU LOGIN", null, 20);
         statsTotalLoginTime = (TextView) timeBox.getTag();
         statsContainer.addView(timeBox);
 
         // Baris tugas — ikon centang vector + satu kalimat nyata.
+        // v2.2: isi rata TENGAH (ikon + teks di tengah kotak).
         LinearLayout taskRow = new LinearLayout(this);
         taskRow.setOrientation(LinearLayout.HORIZONTAL);
-        taskRow.setGravity(Gravity.CENTER_VERTICAL);
+        taskRow.setGravity(Gravity.CENTER);
         taskRow.setBackground(cardBg());
         taskRow.setPadding(dp(12), dp(10), dp(12), dp(10));
         LinearLayout.LayoutParams taskLp = new LinearLayout.LayoutParams(
@@ -870,14 +897,27 @@ public class MainActivity extends Activity {
         return row;
     }
 
-    /** Satu kotak statistik: angka besar hijau + label kecil (+ sub-label
-     *  kecil bila ada, mis. "semua cookie" — null berarti tanpa sub). */
-    private LinearLayout statCell(String value, String label, String sub, int valueSp) {
+    /** v2.2: satu kotak statistik — ikon SVG konteks di ATAS (rata
+     *  tengah, 22dp, tint GREEN), angka besar hijau + label kecil
+     *  (+ sub-label kecil bila ada, mis. "semua cookie" — null berarti
+     *  tanpa sub). SEMUA isi rata tengah, padding konsisten dp(10),
+     *  supaya grid 2 kolom rapi pas lebar HP. iconRes 0 = tanpa ikon. */
+    private LinearLayout statCell(int iconRes, String value, String label, String sub, int valueSp) {
         LinearLayout cell = new LinearLayout(this);
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setGravity(Gravity.CENTER);
         cell.setBackground(cardBg());
         cell.setPadding(dp(10), dp(10), dp(10), dp(10));
+        if (iconRes != 0) {
+            android.widget.ImageView ic = new android.widget.ImageView(this);
+            ic.setImageResource(iconRes);
+            ic.setColorFilter(GREEN);
+            LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(dp(22), dp(22));
+            icLp.gravity = Gravity.CENTER_HORIZONTAL;
+            icLp.setMargins(0, 0, 0, dp(4));
+            ic.setLayoutParams(icLp);
+            cell.addView(ic);
+        }
         TextView v = new TextView(this);
         v.setText(value);
         v.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
@@ -913,10 +953,12 @@ public class MainActivity extends Activity {
         return cell;
     }
 
-    /** Kotak statistik selebar penuh: nilai besar + label (+ sub opsional).
-     *  Nilai TextView disimpan di tag kotak supaya bisa di-update tanpa
-     *  rebuild (dipakai Total Waktu Login yang berdetak tiap 1 detik). */
-    private LinearLayout fullWidthStatCell(String value, String label, String sub, int valueSp) {
+    /** v2.2: kotak statistik selebar penuh — ikon SVG konteks di ATAS
+     *  (rata tengah, 22dp, tint GREEN), nilai besar + label (+ sub
+     *  opsional), semua rata tengah. Nilai TextView disimpan di tag
+     *  kotak supaya bisa di-update tanpa rebuild (dipakai Total Waktu
+     *  Login yang berdetak tiap 1 detik). iconRes 0 = tanpa ikon. */
+    private LinearLayout fullWidthStatCell(int iconRes, String value, String label, String sub, int valueSp) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
@@ -926,6 +968,16 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(0, dp(8), 0, 0);
         box.setLayoutParams(lp);
+        if (iconRes != 0) {
+            android.widget.ImageView ic = new android.widget.ImageView(this);
+            ic.setImageResource(iconRes);
+            ic.setColorFilter(GREEN);
+            LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(dp(22), dp(22));
+            icLp.gravity = Gravity.CENTER_HORIZONTAL;
+            icLp.setMargins(0, 0, 0, dp(4));
+            ic.setLayoutParams(icLp);
+            box.addView(ic);
+        }
         TextView v = new TextView(this);
         v.setText(value);
         v.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
@@ -962,77 +1014,168 @@ public class MainActivity extends Activity {
         return box;
     }
 
-    /** v2.1: True bila profil ini punya data Token Gratis hasil deteksi
-     *  (jumlah ATAU % diketahui). Dipakai warna baris token di kartu. */
-    private boolean tokenDetected(int pid) {
+    /** v2.2: True bila profil ini punya data token hasil deteksi untuk
+     *  jenis itu (jumlah ATAU % diketahui). extra=false -> Token Gratis,
+     *  extra=true -> Token Tambahan. Dipakai warna baris token di kartu. */
+    private boolean tokenKindDetected(int pid, boolean extra) {
         SharedPreferences pr = prefs(pid);
+        if (extra) {
+            return pr.getLong(KEY_TOKEN_X_COUNT, -1) >= 0
+                    || pr.getInt(KEY_TOKEN_X_PCT, -1) >= 0;
+        }
         return pr.getLong(KEY_TOKEN_COUNT, -1) >= 0
                 || pr.getInt(KEY_TOKEN_PCT, -1) >= 0;
     }
 
-    /** v2.1: teks baris Token Gratis di kartu profil (per akun):
-     *  "Token: 1.5M • 75% tersisa" / "Token: 75% tersisa" /
-     *  "Token: 850K" / "Token: —" bila belum terdeteksi. TIDAK PERNAH
-     *  angka palsu — "—" berarti deteksi belum menemukan indikatornya. */
-    private String tokenLineText(int pid) {
+    /** v2.2: teks satu baris token di kartu profil (per akun, per jenis):
+     *  "Token Gratis: 1.5M • 75% tersisa" / "Token Tambahan: 75% tersisa" /
+     *  "Token Gratis: 850K" / "Token Tambahan: —" bila belum terdeteksi.
+     *  TIDAK PERNAH angka palsu — "—" berarti deteksi belum menemukan
+     *  indikatornya. */
+    private String tokenKindLineText(int pid, boolean extra) {
         SharedPreferences pr = prefs(pid);
-        long c = pr.getLong(KEY_TOKEN_COUNT, -1);
-        int pc = pr.getInt(KEY_TOKEN_PCT, -1);
-        if (c < 0 && pc < 0) return "Token: —";
+        long c = pr.getLong(extra ? KEY_TOKEN_X_COUNT : KEY_TOKEN_COUNT, -1);
+        int pc = pr.getInt(extra ? KEY_TOKEN_X_PCT : KEY_TOKEN_PCT, -1);
+        String label = extra ? "Token Tambahan" : "Token Gratis";
+        if (c < 0 && pc < 0) return label + ": —";
         if (c >= 0 && pc >= 0) {
-            return "Token: " + ProfileStats.formatCompact(c)
+            return label + ": " + ProfileStats.formatCompact(c)
                     + " • " + pc + "% tersisa";
         }
-        if (pc >= 0) return "Token: " + pc + "% tersisa";
-        return "Token: " + ProfileStats.formatCompact(c);
+        if (pc >= 0) return label + ": " + pc + "% tersisa";
+        return label + ": " + ProfileStats.formatCompact(c);
+    }
+
+    /** v2.2: blok DUA BARIS TOKEN di kartu profil, dekat avatar — satu
+     *  baris Token Gratis + satu baris Token Tambahan. Tiap baris:
+     *  [ikon koin 16dp] teks + bar limit tipis di bawahnya (track warna
+     *  BORDER, isi GREEN selebar % tersisa 0–100%; bar kosong bila %
+     *  belum terdeteksi). Data per akun, diperbarui tiap rebuild kartu
+     *  (onResume). */
+    private LinearLayout tokenRowsBlock(int pid) {
+        LinearLayout block = new LinearLayout(this);
+        block.setOrientation(LinearLayout.VERTICAL);
+        block.setPadding(0, dp(4), 0, 0);
+        block.addView(tokenRow(pid, false));
+        block.addView(tokenRow(pid, true));
+        return block;
+    }
+
+    /** Satu baris token + bar limit-nya (dipakai tokenRowsBlock). */
+    private LinearLayout tokenRow(int pid, boolean extra) {
+        SharedPreferences pr = prefs(pid);
+        long c = pr.getLong(extra ? KEY_TOKEN_X_COUNT : KEY_TOKEN_COUNT, -1);
+        int pc = pr.getInt(extra ? KEY_TOKEN_X_PCT : KEY_TOKEN_PCT, -1);
+        boolean detected = c >= 0 || pc >= 0;
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout line = new LinearLayout(this);
+        line.setOrientation(LinearLayout.HORIZONTAL);
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        android.widget.ImageView ic = new android.widget.ImageView(this);
+        ic.setImageResource(extra ? R.drawable.ic_token_plus : R.drawable.ic_token);
+        ic.setColorFilter(detected ? GREEN : MUTED);
+        LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(dp(16), dp(16));
+        icLp.setMargins(0, 0, dp(6), 0);
+        ic.setLayoutParams(icLp);
+        line.addView(ic);
+        TextView tv = new TextView(this);
+        tv.setText(tokenKindLineText(pid, extra));
+        tv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        tv.setTextSize(11);
+        tv.setTextColor(detected ? GREEN : MUTED);
+        tv.setSingleLine(true);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
+        line.addView(tv, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(line);
+        // Bar limit 0–100%: isi hijau = % tersisa.
+        LinearLayout track = new LinearLayout(this);
+        track.setOrientation(LinearLayout.HORIZONTAL);
+        track.setBackgroundColor(BORDER);
+        LinearLayout.LayoutParams trackLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(4));
+        trackLp.setMargins(0, dp(3), 0, dp(6));
+        track.setLayoutParams(trackLp);
+        int pct = pc >= 0 ? pc : 0;
+        View fill = new View(this);
+        fill.setBackgroundColor(GREEN);
+        fill.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, pct));
+        track.addView(fill);
+        if (pct < 100) {
+            View rest = new View(this);
+            rest.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 100 - pct));
+            track.addView(rest);
+        }
+        row.addView(track);
+        return row;
     }
 
     /**
-     * v2.0: kartu TOKEN GRATIS (per akun). Data disimpan PER PROFIL oleh
-     * BrowserActivity (KEY_TOKEN_COUNT / KEY_TOKEN_PCT / KEY_TOKEN_TIME);
-     * yang DITAMPILKAN adalah profil yang TERAKHIR DIBUKA di antara
-     * profil yang punya data deteksi — jadi sesudah pindah profil di
-     * browser dan kembali ke halaman awal, kartu menampilkan token akun
-     * itu (bukan satu angka global). Tampilan:
-     *  - jumlah + % diketahui: nilai "1.5M", sub "Akun Muse 1 • 75% tersisa"
-     *  - hanya % diketahui: nilai "75%", sub "Akun Muse 1 • jumlah —"
-     *  - hanya jumlah diketahui: nilai "850K", sub "Akun Muse 1 • sisa paket gratis"
+     * v2.2: box TOTAL token (gratis/tambahan) di STATISTIK — JUMLAH dari
+     * SEMUA akun yang login di APK (ProfileStats.sumTokenTotals), BUKAN
+     * satu akun (itu yang Wily sebut "salah" di v2.1 — box Token Gratis
+     * dulu menampilkan profil yang terakhir dibuka). Tampilan:
+     *  - jumlah + % diketahui: nilai "36M", sub "88% tersisa keseluruhan"
+     *  - hanya jumlah diketahui: nilai "850K", sub noPctSub
+     *  - hanya % diketahui: nilai "75%", sub "jumlah —"
+     *  - jumlah 0 diketahui: nilai "0", sub noPctSub
      *  - tidak ada data: nilai "—", sub "buka halaman akun untuk deteksi"
      * TIDAK PERNAH angka palsu/tebakan.
      */
-    private LinearLayout tokenFreeCell() {
-        int bestPid = -1;
-        long bestOpened = -1;
-        long bestCount = -1;
-        int bestPct = -1;
-        for (int i = 1; i <= getProfileCount(); i++) {
-            SharedPreferences p = prefs(i);
-            long c = p.getLong(KEY_TOKEN_COUNT, -1);
-            int pc = p.getInt(KEY_TOKEN_PCT, -1);
-            if (c < 0 && pc < 0) continue;
-            long opened = p.getLong(KEY_LAST_OPENED, 0);
-            if (opened > bestOpened) {
-                bestOpened = opened;
-                bestPid = i;
-                bestCount = c;
-                bestPct = pc;
-            }
+    private LinearLayout tokenTotalCell(int iconRes, String label,
+            long[] counts, int[] pcts, String noPctSub) {
+        boolean any = false;
+        for (int i = 0; i < counts.length; i++) {
+            if (counts[i] >= 0 || pcts[i] >= 0) { any = true; break; }
         }
-        if (bestPid < 0) {
-            return statCell("—", "TOKEN GRATIS",
+        if (!any) {
+            return statCell(iconRes, "—", label,
                     "buka halaman akun untuk deteksi", 20);
         }
-        String who = getProfileName(bestPid);
-        if (bestCount >= 0 && bestPct >= 0) {
-            return statCell(ProfileStats.formatCompact(bestCount), "TOKEN GRATIS",
-                    who + " • " + bestPct + "% tersisa", 20);
-        } else if (bestPct >= 0) {
-            return statCell(bestPct + "%", "TOKEN GRATIS",
-                    who + " • jumlah —", 20);
-        } else {
-            return statCell(ProfileStats.formatCompact(bestCount), "TOKEN GRATIS",
-                    who + " • sisa paket gratis", 20);
+        long[] t = ProfileStats.sumTokenTotals(counts, pcts);
+        if (t[0] > 0 && t[1] >= 0) {
+            return statCell(iconRes, ProfileStats.formatCompact(t[0]), label,
+                    t[1] + "% tersisa keseluruhan", 20);
         }
+        if (t[0] > 0) {
+            return statCell(iconRes, ProfileStats.formatCompact(t[0]), label,
+                    noPctSub, 20);
+        }
+        if (t[1] >= 0) {
+            return statCell(iconRes, t[1] + "%", label, "jumlah —", 20);
+        }
+        return statCell(iconRes, "0", label, noPctSub, 20);
+    }
+
+    /** v2.2: box TOTAL TOKEN GRATIS di STATISTIK — total semua akun. */
+    private LinearLayout tokenFreeCell() {
+        int n = getProfileCount();
+        long[] counts = new long[n];
+        int[] pcts = new int[n];
+        for (int i = 1; i <= n; i++) {
+            SharedPreferences p = prefs(i);
+            counts[i - 1] = p.getLong(KEY_TOKEN_COUNT, -1);
+            pcts[i - 1] = p.getInt(KEY_TOKEN_PCT, -1);
+        }
+        return tokenTotalCell(R.drawable.ic_token, "TOKEN GRATIS",
+                counts, pcts, "sisa paket gratis");
+    }
+
+    /** v2.2: box TOTAL TOKEN TAMBAHAN di STATISTIK — total semua akun. */
+    private LinearLayout tokenExtraCell() {
+        int n = getProfileCount();
+        long[] counts = new long[n];
+        int[] pcts = new int[n];
+        for (int i = 1; i <= n; i++) {
+            SharedPreferences p = prefs(i);
+            counts[i - 1] = p.getLong(KEY_TOKEN_X_COUNT, -1);
+            pcts[i - 1] = p.getInt(KEY_TOKEN_X_PCT, -1);
+        }
+        return tokenTotalCell(R.drawable.ic_token_plus, "TOTAL TOKEN TAMBAHAN",
+                counts, pcts, "sisa token tambahan");
     }
 
     /**
@@ -1063,7 +1206,7 @@ public class MainActivity extends Activity {
                         .format(new Date(best))
                 : "—";
         String sub = bestPid > 0 ? getProfileName(bestPid) : null;
-        return fullWidthStatCell(value, "TERAKHIR LOGIN", sub, 16);
+        return fullWidthStatCell(R.drawable.ic_clock, value, "TERAKHIR LOGIN", sub, 16);
     }
 
     /** v2.0: jumlah kejadian login HARI INI di semua profil (dari riwayat
@@ -1342,22 +1485,23 @@ public class MainActivity extends Activity {
         appliedDark = isDarkTheme();
         if (appliedDark) {
             BG = 0xFF0B1210;
-            // v1.7: CARD/CARD2 semi-transparan (alpha E6, ~90%) supaya latar
-            // gambar sedikit terlihat lewat kartu, tapi teks di kartu tetap
-            // kontras penuh. SCRIM hitam 60% di atas gambar.
-            CARD = 0xE6121E19; CARD2 = 0xE60F1A15;
-            SCRIM = 0x99000000;
+            // v2.2: kartu lebih tembus (alpha CC, 80% — dulu E6 ~90%) +
+            // SCRIM hitam 33% (dulu 60%) supaya gambar anime JELAS
+            // kelihatan di sela-sela dan di balik kartu, teks tetap
+            // terbaca (TEXT near-white di atas kartu gelap).
+            CARD = 0xCC121E19; CARD2 = 0xCC0F1A15;
+            SCRIM = 0x54000000;
             BORDER = 0xFF2A4A3A; GREEN = 0xFF4ADE80; GREEN_DARK = 0xFF16A34A;
             GREEN_DEEP = 0xFF0F2A1E; TEXT = 0xFFEAFFF3; MUTED = 0xFFA9C6B4;
             RED = 0xFFF87171; RED_BORDER = 0xFF7A3A3A; RED_BG = 0xFF3A0F0F;
             PRIMARY_BTN_TEXT = 0xFF052E16;
         } else {
             BG = 0xFFF2F5F2;
-            // v1.7: kartu putih 90% + SCRIM putih 60% — gambar langit yang
-            // terang jadi pudar, teks gelap (TEXT/MUTED/GREEN tua) tetap
-            // terbaca jelas di tema SIANG.
-            CARD = 0xE6FFFFFF; CARD2 = 0xE6E8EFEA;
-            SCRIM = 0x99FFFFFF;
+            // v2.2: kartu putih 80% (dulu 90%) + SCRIM putih 28% (dulu
+            // 60%) — gambar anime kelihatan, teks gelap tetap terbaca
+            // jelas di tema SIANG.
+            CARD = 0xCCFFFFFF; CARD2 = 0xCCE8EFEA;
+            SCRIM = 0x47FFFFFF;
             BORDER = 0xFFC8D8CE; GREEN = 0xFF16A34A; GREEN_DARK = 0xFF15803D;
             GREEN_DEEP = 0xFFDCFCE7; TEXT = 0xFF0F1F16; MUTED = 0xFF4B6355;
             RED = 0xFFDC2626; RED_BORDER = 0xFFE5A3A3; RED_BG = 0xFFFEE2E2;
@@ -1655,19 +1799,11 @@ public class MainActivity extends Activity {
         avatarHint.setPadding(0, dp(4), 0, 0);
         card.addView(avatarHint);
 
-        // v2.1: TOKEN GRATIS di kartu profil, dekat avatar — baris kecil
-        // di bawah petunjuk avatar, data PER AKUN (sama dengan kartu
-        // STATISTIK): "Token: 1.5M • 75% tersisa" atau "Token: —" bila
-        // belum terdeteksi. Diperbarui tiap rebuild kartu (onResume).
-        TextView tokenLine = new TextView(this);
-        tokenLine.setText(tokenLineText(profileId));
-        tokenLine.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        tokenLine.setTextSize(11);
-        tokenLine.setTextColor(tokenDetected(profileId) ? GREEN : MUTED);
-        tokenLine.setSingleLine(true);
-        tokenLine.setEllipsize(TextUtils.TruncateAt.END);
-        tokenLine.setPadding(0, dp(4), 0, 0);
-        card.addView(tokenLine);
+        // v2.2: DUA BARIS TOKEN di kartu profil, dekat avatar — Token
+        // Gratis + Token Tambahan, masing-masing dengan bar limit 0–100%
+        // (lihat tokenRowsBlock). Data PER AKUN. Diperbarui tiap rebuild
+        // kartu (onResume).
+        card.addView(tokenRowsBlock(profileId));
 
         // Chip status kotak.
         TextView chip = new TextView(this);
@@ -1724,14 +1860,19 @@ public class MainActivity extends Activity {
             card.addView(histView);
         }
 
-        // Baris tombol 1 (v1.2): BUKA selebar kartu, lebih menonjol.
+        // Baris tombol 1 (v1.2): BUKA/LOGIN selebar kartu, lebih menonjol.
+        // v2.2: tombol AKURAT per state — SUDAH LOGIN: "BUKA" + ikon play
+        // (buka sesi yang tersimpan); BELUM LOGIN: "LOGIN" + ikon login
+        // (panah masuk pintu), BUKAN play — simbol play itu untuk profil
+        // yang sudah login (Wily, 4 Des 2026 ~07:56 WIB).
         Button openBtn = new Button(this);
-        openBtn.setText("BUKA");
+        openBtn.setText(active ? "BUKA" : "LOGIN");
         openBtn.setTextSize(14);
         openBtn.setBackground(primaryBtnBg());
         styleButton(openBtn, PRIMARY_BTN_TEXT);
         openBtn.setCompoundDrawablesWithIntrinsicBounds(
-                icon(R.drawable.ic_play, PRIMARY_BTN_TEXT), null, null, null);
+                icon(active ? R.drawable.ic_play : R.drawable.ic_login,
+                        PRIMARY_BTN_TEXT), null, null, null);
         openBtn.setCompoundDrawablePadding(dp(8));
         LinearLayout.LayoutParams openLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
