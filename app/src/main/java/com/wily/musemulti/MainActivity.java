@@ -148,6 +148,15 @@ import java.util.Locale;
  * jadi tidak pernah stuck setelah kembali dari browser/pindah akun);
  * baris "Terakhir login: <tanggal>" dihapus dari kartu — tanggal tetap
  * ada di box TERAKHIR LOGIN seksi STATISTIK.
+ * v2.8 (permintaan Wily, 4 Des 2026 ~13:14 WIB): baris LOGIN/UPTIME
+ * HORIZONTAL di kartu DIHAPUS (timerViews/uptimeViews + update tiap
+ * detik kartu) — diganti baris RIWAYAT LOGIN statis di bawah chip
+ * COOKIE TERSIMPAN: label "RIWAYAT LOGIN" kiri + waktu login sesi
+ * ini kanan ("04 Des 2026 05:17", tanggal + jam:menit TANPA detik,
+ * bulan singkatan Indonesia — ProfileStats.formatLoginHistory);
+ * tanpa timestamp tampil "—". Timer per-detik TETAP jalan untuk box
+ * "Total Waktu Login" STATISTIK (updateLoginTimers kini hanya
+ * meng-update itu). Tombol LOGIN/BUKA per profil TETAP ADA.
  * Bukan aplikasi resmi Meta/Muse. Login manual oleh pengguna,
  * cookie/sesi hanya disimpan lokal di HP ini (SharedPreferences privat).
  */
@@ -171,13 +180,14 @@ public class MainActivity extends Activity {
     // login, walau ada cookie bernama session/auth/token (cookie itu juga
     // ditetapkan muse.ai untuk pengunjung belum login).
     public static final String KEY_LOGIN_CONFIRMED = "login_confirmed";
-    // v1.5: timestamp (milis) saat profil terkonfirmasi login — untuk timer
-    // realtime di kartu. Dihapus saat logout/reset/flag jadi false.
+    // v1.5: timestamp (milis) saat profil terkonfirmasi login — v2.8:
+    // dipakai baris RIWAYAT LOGIN kartu ("04 Des 2026 05:17").
+    // Dihapus saat logout/reset/flag jadi false.
     public static final String KEY_LOGIN_SINCE = "login_since";
     // v1.5: riwayat login, entri "dd MMM yyyy HH:mm" dipisah "|", maks 10,
     // terbaru dulu. Dipakai box TERAKHIR LOGIN di STATISTIK + sub dialog
     // Pindah Profil; v2.6 kartu profil tidak lagi menampilkan baris
-    // "Terakhir login: ..." (diganti UPTIME yang berdetak).
+    // "Terakhir login: ..." (diganti baris RIWAYAT LOGIN v2.8).
     public static final String KEY_LOGIN_HISTORY = "login_history";
     // v1.8: URL avatar akun Muse yang terakhir berhasil diunduh (dipakai
     // untuk melewati unduhan ulang bila URL tidak berubah). File gambarnya
@@ -300,17 +310,12 @@ public class MainActivity extends Activity {
     // onActivityResult tidak membawa id profil).
     private static final int REQ_PICK_AVATAR = 1001;
     private int pendingAvatarProfile = -1;
-    // Timer login realtime v1.5: TextView timer per profil yang sedang login.
-    // Hanya TextView-nya yang di-update tiap 1 detik (Handler), daftar TIDAK
-    // di-rebuild — supaya tidak kedip dan scroll tidak reset.
+    // Timer login realtime v1.5: Handler 1 detik untuk box "Total Waktu
+    // Login" STATISTIK (updateLoginTimers) — daftar kartu TIDAK di-rebuild
+    // supaya tidak kedip dan scroll tidak reset.
+    // v2.8: map timerViews/uptimeViews DIHAPUS bersama baris LOGIN/UPTIME
+    // kartu — timer per-detik kini hanya untuk STATISTIK, bukan kartu.
     private final Handler timerHandler = new Handler();
-    private final java.util.Map<Integer, TextView> timerViews =
-            new java.util.LinkedHashMap<Integer, TextView>();
-    // v2.6: TextView UPTIME per profil (durasi sesi, sama dengan timer
-    // LOGIN) — ditampilkan berdampingan dengan LOGIN di satu baris
-    // horizontal kartu ("LOGIN HH:MM:SS" kiri, "UPTIME HH:MM:SS" kanan).
-    private final java.util.Map<Integer, TextView> uptimeViews =
-            new java.util.LinkedHashMap<Integer, TextView>();
     private final Runnable timerRunnable = new Runnable() {
         @Override public void run() {
             updateLoginTimers();
@@ -796,8 +801,6 @@ public class MainActivity extends Activity {
     }
 
     private void buildProfileCards() {
-        timerViews.clear();
-        uptimeViews.clear(); // v2.6: UPTIME ikut di-rebuild bersama LOGIN.
         updateThemeIcon();
         updateSummary();
         buildStatsSection();
@@ -1731,35 +1734,14 @@ public class MainActivity extends Activity {
         timerHandler.removeCallbacks(timerRunnable);
     }
 
-    /** Update HANYA teks timer (tiap 1 detik) — daftar tidak di-rebuild.
-     *  v2.6: LOGIN dan UPTIME di-update bersamaan (durasi sesi yang sama).
-     *  Siklus Handler terverifikasi: onResume -> buildProfileCards
-     *  (map diisi ulang) -> startLoginTimer (update langsung + postDelayed
-     *  1 detik); timerRunnable memanggil updateLoginTimers lalu
-     *  me-repost dirinya sendiri; stop HANYA di onPause/onDestroy — jadi
-     *  timer TIDAK PERNAH berhenti/stuck saat halaman awal terlihat,
-     *  termasuk setelah kembali dari browser dan setelah pindah akun
-     *  (buildProfileCards dari dialog pun tidak menghentikan runnable
-     *  yang sedang jalan — map yang sama diisi ulang dan langsung
-     *  di-update lagi). */
+    /** Update HANYA teks timer STATISTIK (tiap 1 detik) — daftar tidak
+     *  di-rebuild. v2.8: baris LOGIN/UPTIME kartu DIHAPUS, jadi
+     *  updateLoginTimers kini HANYA meng-update box "Total Waktu Login"
+     *  STATISTIK. Siklus Handler terverifikasi: onResume ->
+     *  buildProfileCards -> startLoginTimer (update langsung +
+     *  postDelayed 1 detik); timerRunnable memanggil updateLoginTimers
+     *  lalu me-repost dirinya sendiri; stop HANYA di onPause/onDestroy. */
     private void updateLoginTimers() {
-        long now = System.currentTimeMillis();
-        for (java.util.Map.Entry<Integer, TextView> e : timerViews.entrySet()) {
-            TextView tv = e.getValue();
-            TextView uv = uptimeViews.get(e.getKey());
-            long since = prefs(e.getKey()).getLong(KEY_LOGIN_SINCE, 0);
-            if (since <= 0 || !isProfileLoggedIn(e.getKey())) {
-                tv.setVisibility(View.GONE);
-                if (uv != null) uv.setVisibility(View.GONE);
-                continue;
-            }
-            tv.setVisibility(View.VISIBLE);
-            tv.setText("LOGIN " + formatElapsed(now - since));
-            if (uv != null) {
-                uv.setVisibility(View.VISIBLE);
-                uv.setText("UPTIME " + formatElapsed(now - since));
-            }
-        }
         // v1.9: total waktu login di seksi STATISTIK ikut berdetak.
         if (statsTotalLoginTime != null) {
             statsTotalLoginTime.setText(formatElapsed(totalLoginMillis()));
@@ -1994,55 +1976,43 @@ public class MainActivity extends Activity {
         chip.setLayoutParams(chipLp);
         card.addView(chip);
 
-        // v2.6: area login kartu HORIZONTAL — satu baris berisi "LOGIN
-        // HH:MM:SS" di kiri dan "UPTIME HH:MM:SS" di kanan (durasi sesi
-        // yang sama, keduanya berdetak realtime tiap detik lewat
-        // updateLoginTimers). Baris "Terakhir login: <tanggal>" DIHAPUS
-        // dari kartu — tanggal terakhir login TIDAK HILANG, tetap ada di
-        // box "TERAKHIR LOGIN" seksi STATISTIK (lastLoginBox). Muat di HP:
-        // "LOGIN 00:00:00" ~94dp + "UPTIME 00:00:00" ~101dp = ~195dp,
-        // jauh di bawah ~358dp lebar konten (waktu selalu 8 karakter,
-        // tidak pernah melebar). Monospace 12sp, hijau, di bawah chip.
-        LinearLayout loginRow = new LinearLayout(this);
-        loginRow.setOrientation(LinearLayout.HORIZONTAL);
-        TextView timerView = new TextView(this);
-        timerView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        timerView.setTextSize(12);
-        timerView.setTextColor(GREEN);
-        timerView.setSingleLine(true);
-        timerView.setEllipsize(TextUtils.TruncateAt.END);
-        timerView.setPadding(0, dp(2), 0, 0);
-        timerView.setGravity(Gravity.LEFT);
-        timerView.setLayoutParams(new LinearLayout.LayoutParams(
+        // v2.8 (permintaan Wily, 4 Des 2026 ~13:14 WIB): baris LOGIN/
+        // UPTIME HORIZONTAL DIHAPUS dari kartu — diganti baris RIWAYAT
+        // LOGIN statis di tempat yang sama (di bawah chip, dekat cookie):
+        // label "RIWAYAT LOGIN" kiri + waktu login sesi ini kanan
+        // ("04 Des 2026 05:17" — tanggal + jam:menit, TANPA detik, bulan
+        // singkatan Indonesia). Statis, tidak berdetak; berubah hanya
+        // bila profil login ulang. Tanpa timestamp tampil "—" (bukan
+        // angka palsu). Muat di HP: "RIWAYAT LOGIN" (13 char) + "04 Des
+        // 2026 05:17" (17 char) monospace 12sp (~7.2dp/char) = ~216dp,
+        // jauh di bawah ~358dp lebar konten.
+        LinearLayout historyRow = new LinearLayout(this);
+        historyRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView historyLabel = new TextView(this);
+        historyLabel.setText("RIWAYAT LOGIN");
+        historyLabel.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        historyLabel.setTextSize(12);
+        historyLabel.setTextColor(GREEN);
+        historyLabel.setSingleLine(true);
+        historyLabel.setPadding(0, dp(2), 0, 0);
+        historyLabel.setGravity(Gravity.LEFT);
+        historyLabel.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView uptimeView = new TextView(this);
-        uptimeView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        uptimeView.setTextSize(12);
-        uptimeView.setTextColor(GREEN);
-        uptimeView.setSingleLine(true);
-        uptimeView.setEllipsize(TextUtils.TruncateAt.END);
-        uptimeView.setPadding(0, dp(2), 0, 0);
-        uptimeView.setGravity(Gravity.RIGHT);
-        uptimeView.setLayoutParams(new LinearLayout.LayoutParams(
+        TextView historyValue = new TextView(this);
+        historyValue.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        historyValue.setTextSize(12);
+        historyValue.setTextColor(GREEN);
+        historyValue.setSingleLine(true);
+        historyValue.setEllipsize(TextUtils.TruncateAt.END);
+        historyValue.setPadding(0, dp(2), 0, 0);
+        historyValue.setGravity(Gravity.RIGHT);
+        historyValue.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        if (active) {
-            long since = p.getLong(KEY_LOGIN_SINCE, 0);
-            String t = since > 0
-                    ? formatElapsed(System.currentTimeMillis() - since)
-                    : "--:--:--";
-            timerView.setText("LOGIN " + t);
-            uptimeView.setText("UPTIME " + t);
-            timerView.setVisibility(View.VISIBLE);
-            uptimeView.setVisibility(View.VISIBLE);
-            timerViews.put(profileId, timerView);
-            uptimeViews.put(profileId, uptimeView);
-        } else {
-            timerView.setVisibility(View.GONE);
-            uptimeView.setVisibility(View.GONE);
-        }
-        loginRow.addView(timerView);
-        loginRow.addView(uptimeView);
-        card.addView(loginRow);
+        long since = p.getLong(KEY_LOGIN_SINCE, 0);
+        historyValue.setText(ProfileStats.formatLoginHistory(since));
+        historyRow.addView(historyLabel);
+        historyRow.addView(historyValue);
+        card.addView(historyRow);
 
         // Baris tombol 1 (v1.2): BUKA/LOGIN selebar kartu, lebih menonjol.
         // v2.2: tombol AKURAT per state — SUDAH LOGIN: "BUKA" + ikon play

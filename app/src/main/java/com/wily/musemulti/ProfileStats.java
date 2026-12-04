@@ -301,6 +301,32 @@ public final class ProfileStats {
         }
     }
 
+    /** Singkatan bulan Indonesia untuk format tanggal ("04 Des 2026
+     *  05:17") — array eksplisit supaya tidak tergantung locale HP
+     *  (SimpleDateFormat "MMM" dengan Locale.getDefault() bisa
+     *  menghasilkan singkatan bahasa lain bila locale HP bukan
+     *  Indonesia). */
+    private static final String[] MONTH_ID = {
+            "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
+            "Jul", "Agu", "Sep", "Okt", "Nov", "Des" };
+
+    /**
+     * v2.8: format waktu login sesi ini untuk baris RIWAYAT LOGIN di
+     * kartu profil — "04 Des 2026 05:17" (tanggal + jam:menit, TANPA
+     * detik), zona waktu HP. Tanpa timestamp (<= 0) -> "—".
+     */
+    public static String formatLoginHistory(long millis) {
+        if (millis <= 0) return "—";
+        Calendar c = Calendar.getInstance();
+        c.setTimeInMillis(millis);
+        return String.format(Locale.getDefault(), "%02d %s %04d %02d:%02d",
+                c.get(Calendar.DAY_OF_MONTH),
+                MONTH_ID[c.get(Calendar.MONTH)],
+                c.get(Calendar.YEAR),
+                c.get(Calendar.HOUR_OF_DAY),
+                c.get(Calendar.MINUTE));
+    }
+
     /** True bila milidetik itu jatuh pada hari ini (zona waktu HP). */
     public static boolean isToday(long millis) {
         if (millis <= 0) return false;
