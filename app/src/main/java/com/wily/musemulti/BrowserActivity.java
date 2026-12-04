@@ -1,9 +1,17 @@
 package com.wily.musemulti;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
 import android.content.DialogInterface;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Parcelable;
+import android.provider.MediaStore;
+import android.webkit.PermissionRequest;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -22,7 +30,6 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
-import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
@@ -35,10 +42,12 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -138,17 +147,42 @@ import java.util.Map;
  * diperluas (credit/kuota/quota/free/gratis/premium/plan/paket + teks di
  * sekitar menu avatar/akun + pengaman harga Rp/IDR/$) + pindai periodik
  * 5 detik selama browser terbuka dan login; (4) BUG SESI BOCOR — onCreate
- * sekarang clearWebViewData dulu (tunggu callback) baru restore cookie
+ * sekarang clear dulu (tunggu callback) baru restore cookie
  * profil target lalu load (sebelumnya langsung restore -> WebView baru
  * mewarisi cookie profil lain lewat CookieManager singleton, sehingga
  * "Akun Muse 2" kosong malah login sebagai Muse 1 dan Total Cookie
- * jadi dobel 30); (5) dialog "Pindah profil" ikut tema aplikasi.
+ * jadi dobel 30); v2.9: clear-nya HANYA cookie (clearCookiesOnly —
+ * dulu clearWebViewData penuh yang menghapus cache/storage, penyebab
+ * muat dingin tiap buka); (5) dialog "Pindah profil" ikut tema aplikasi.
  * v2.2 (permintaan Wily, 4 Des 2026 ~07:53 WIB): akun Muse punya DUA
  * jenis token — TOKEN_JS kini mengembalikan "FC|FP|FR|XC|XP|XR" (Token Gratis
  * jumlah+%+teks reset; Token Tambahan jumlah+%+teks reset), dibedakan kata
  * gratis/free vs tambahan/additional/extra/bonus/topup, disimpan per
  * profil per jenis; kartu profil menampilkan dua baris + bar limit;
  * STATISTIK menampilkan TOTAL kedua jenis token semua akun (bukan satu akun).
+ * v2.9 (BUKTI HP Wily, screenshot 4 Des 2026 ~13:46-13:47 WIB, akun
+ * "Akun Muse 3" / M3): (1) menu "+" (Kamera/Foto/Video/File) TIDAK
+ * JALAN dan ikon telepon tidak jalan — WebView polos tidak mendukung
+ * <input type=file> maupun getUserMedia tanpa bantuan aplikasi.
+ * Perbaikan: WebChromeClient kustom — onShowFileChooser (chooser
+ * galeri + kamera via ACTION_GET_CONTENT + MediaStore capture,
+ * file kamera lewat MuseFileProvider content://, callback tepat
+ * satu kali) + onPermissionRequest (grant mic/kamera bila izin
+ * Android ada, minta dulu bila belum) + izin runtime CAMERA /
+ * RECORD_AUDIO (manifest + diminta saat browser dibuka; READ_
+ * EXTERNAL_STORAGE TIDAK perlu — picker memberi Uri sendiri, file
+ * kamera di direktori privat); setMediaPlaybackRequiresUserGesture
+ * (false) supaya audio panggilan jalan. (2) Masuk web / ganti akun
+ * BERAT + layar hitam lama padahal WiFi/data bagus — penyebab: tiap
+ * buka dari halaman awal, clearWebViewData menghapus cache +
+ * WebStorage (muat dingin) DAN overlay turun langsung di
+ * onPageFinished padahal SPA belum me-render. Perbaikan: buka profil
+ * kini HANYA clearCookiesOnly (cache/storage dipertahankan, isolasi
+ * tetap lewat cookie; method penuh DIHAPUS), setCacheMode LOAD_DEFAULT
+ * + setRenderPriority(HIGH) eksplisit, overlay loading tampil sejak
+ * MULAI muat dan HANYA turun bila RENDER_CHECK_JS '1' (konten
+ * benar-benar ter-render) dengan fallback 10 detik polling + watchdog
+ * 15 detik. JANGAN preload profil lain (risiko bocor sesi).
  */
 public class BrowserActivity extends Activity {
 
@@ -554,12 +588,16 @@ public class BrowserActivity extends Activity {
     //    callback removeAllCookies); WebStorage/localStorage + cache
     //    TIDAK LAGI dihapus saat switch — halaman dimuat cepat dari cache
     //    dan SPA tidak kehilangan state. Isolasi sesi tetap lewat cookie
-    //    (itu yang menentukan akun login). clearWebViewData (penuh) TETAP
-    //    dipakai buka profil dari halaman awal (onCreate, v2.1).
+    //    (itu yang menentukan akun login). v2.9: BUKA PROFIL dari halaman
+    //    awal juga hanya clearCookiesOnly (dulu clearWebViewData penuh —
+    //    itulah yang bikin tiap buka web jadi muat dingin + layar hitam
+    //    lama; method penuhnya sudah DIHAPUS).
     //  - Overlay loading "Beralih ke <nama>..." menutupi WebView selama
-    //    switch (switchOverlay) — jangan biarkan layar hitam kosong tanpa
+    //    switch (loadingOverlay) — jangan biarkan layar hitam kosong tanpa
     //    kabar, dan jangan biarkan chat lama (profil sebelumnya) mengintip
-    //    di balik toolbar baru.
+    //    di balik toolbar baru. v2.9: overlay yang sama dipakai MUAT
+    //    AWAL ("Memuat muse.ai...") dan turun HANYA bila konten
+    //    benar-benar ter-render (RENDER_CHECK_JS + polling).
     //  - Deteksi "Kesalahan Aplikasi" sesudah load (ERROR_CHECK_JS,
     //    langsung + tunda 1,5 dtk): bila muncul, reload OTOMATIS SEKALI
     //    per load (appErrorReloadedThisLoad). Bila masih error, tombol
@@ -574,8 +612,70 @@ public class BrowserActivity extends Activity {
     //    di ujung kanan (buildPickerRow); "(aktif)" tetap ada di nama.
     //    Penanda berubah realtime: dialog dibangun ulang tiap dibuka,
     //    KEY_ACTIVE_PROFILE ditulis di onCreate + switchProfile.
-    private LinearLayout switchOverlay;
-    private TextView switchOverlayText;
+    private LinearLayout loadingOverlay;
+    private TextView loadingOverlayText;
+    // v2.9: FILE CHOOSER — WebChromeClient.onShowFileChooser. Callback
+    // ValueCallback<Uri[]> HARUS dipanggil TEPAT SATU KALI (hasil pilih
+    // -> Uri[]; batal -> null) — lihat onActivityResult. File kamera
+    // dipisah foto/video supaya hasil kamera yang benar yang dipakai
+    // bila pengguna memilih Kamera (data intent kamera kosong).
+    private static final int REQ_FILE_CHOOSER = 1001;
+    private ValueCallback<Uri[]> fileChooserCallback;
+    private Uri cameraPhotoUri;
+    private File cameraPhotoFile;
+    private Uri cameraVideoUri;
+    private File cameraVideoFile;
+    // Chooser yang ditangguhkan menunggu izin kamera (lihat
+    // onRequestPermissionsResult) — params disimpan, callback tetap
+    // pending sampai chooser diluncurkan.
+    private WebChromeClient.FileChooserParams pendingChooserParams;
+    // v2.9: IZIN MEDIA — requestPermissions. REQ_MEDIA_PERMISSIONS
+    // dipakai untuk izin yang diminta saat browser dibuka DAN untuk
+    // permintaan web (onPermissionRequest) yang ditangguhkan.
+    private static final int REQ_MEDIA_PERMISSIONS = 2001;
+    private android.webkit.PermissionRequest pendingPermissionRequest;
+    // v2.9: POLLING RENDER overlay loading — overlay HANYA turun bila
+    // RENDER_CHECK_JS '1' (konten benar-benar ter-render), atau bila
+    // batas 10 detik polling habis (fallback), atau watchdog 15 detik
+    // sejak overlay tampil (bila onPageFinished tidak kunjung datang).
+    // loadingSeq menjaga polling/watchdog lama tidak menyembunyikan
+    // overlay load yang baru.
+    private android.os.Handler loadingHandler = new android.os.Handler();
+    private int loadingSeq = 0;
+    private int loadingWatchdogSeq = 0;
+    private long loadingPollDeadlineMs = 0;
+    private final Runnable loadingPollRunnable = new Runnable() {
+        @Override public void run() {
+            if (webView == null || isFinishing() || isDestroyed()) return;
+            final int seq = loadingSeq;
+            try {
+                webView.evaluateJavascript(RENDER_CHECK_JS, new ValueCallback<String>() {
+                    @Override public void onReceiveValue(String value) {
+                        if (webView == null || isFinishing() || isDestroyed()) return;
+                        if (seq != loadingSeq) return; // load sudah berganti
+                        String v = value == null ? "" : value.replace("\"", "").trim();
+                        if ("1".equals(v)) {
+                            hideLoadingOverlay();
+                            return;
+                        }
+                        if (System.currentTimeMillis() < loadingPollDeadlineMs) {
+                            loadingHandler.postDelayed(loadingPollRunnable, 400);
+                        } else {
+                            hideLoadingOverlay(); // fallback: jangan nyangkut
+                        }
+                    }
+                });
+            } catch (Exception ignored) {
+                hideLoadingOverlay();
+            }
+        }
+    };
+    private final Runnable loadingWatchdogRunnable = new Runnable() {
+        @Override public void run() {
+            if (loadingWatchdogSeq != loadingSeq) return; // load sudah berganti
+            hideLoadingOverlay();
+        }
+    };
     private android.os.Handler switchHandler = new android.os.Handler();
     private android.os.Handler appErrorHandler = new android.os.Handler();
     private boolean appErrorReloadedThisLoad = false;
@@ -590,6 +690,22 @@ public class BrowserActivity extends Activity {
             "(function(){try{var t=(document.body&&document.body.innerText)||'';"
             + "return t.indexOf('Kesalahan Aplikasi')>=0?'1':'0';}catch(e){return '0';}})()";
             // ERROR_CHECK_JS_END
+    // v2.9: CEK KONTEN SUDAH TER-RENDER — '1' bila halaman BENAR-BENAR
+    // menampilkan konten (teks body > 50 karakter, atau elemen utama
+    // <main>/[role=main] sudah ada), '0' bila masih kosong / body belum
+    // ada. Dipakai polling overlay loading sesudah onPageFinished:
+    // onPageFinished TIDAK berarti konten terlihat — SPA muse.ai masih
+    // me-render (itulah layar hitam setengah panel di screenshot Wily
+    // 4 Des 2026 ~13:46 WIB). Overlay HANYA turun bila JS ini '1',
+    // dengan batas 10 detik supaya tidak nyangkut selamanya.
+    // (Penanda untuk tes Node: RENDER_CHECK_JS_BEGIN/END)
+    private static final String RENDER_CHECK_JS =
+            // RENDER_CHECK_JS_BEGIN
+            "(function(){try{var b=document.body;if(!b)return '0';"
+            + "var t=(b.innerText||'').trim();if(t.length>50)return '1';"
+            + "if(document.querySelector('main,[role=main]'))return '1';"
+            + "return '0';}catch(e){return '0';}})()";
+            // RENDER_CHECK_JS_END
     // v2.1: GUARD MODE GELAP + SERIALISASI TEMA — ganti total pendekatan
     // v2.0 (bukti video HP Wily 4 Des 2026 ~06:09 WIB): filter invert
     // v2.0 BISA bekerja (satu frame gelap) tapi TIDAK MENETAP — kalah
@@ -933,9 +1049,9 @@ public class BrowserActivity extends Activity {
         // spinner + teks "Beralih ke <nama>...". Disembunyikan di
         // onPageFinished / saat error. Dibangun di sini supaya selalu
         // ada di atas WebView (urutan addView = z-order).
-        switchOverlay = buildSwitchOverlay();
-        switchOverlay.setVisibility(View.GONE);
-        webFrame.addView(switchOverlay, new FrameLayout.LayoutParams(
+        loadingOverlay = buildLoadingOverlay();
+        loadingOverlay.setVisibility(View.GONE);
+        webFrame.addView(loadingOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         col.addView(webFrame);
 
@@ -1037,6 +1153,10 @@ public class BrowserActivity extends Activity {
         setupWebView();
         applyMode();
         updateToolbar();
+        // v2.9: minta izin runtime CAMERA + RECORD_AUDIO saat browser
+        // dibuka (untuk menu "+" Kamera dan ikon telepon). Ditolak pun
+        // aplikasi tetap jalan — toast jelas di jawabannya.
+        requestMediaPermissions();
         // v2.1: BUG SESI BOCOR (bukti HP Wily 4 Des 2026 ~06:18 WIB):
         // CookieManager adalah SINGLETON se-proses — WebView baru di
         // Activity baru MEWARISI cookie profil sebelumnya bila tidak
@@ -1047,6 +1167,14 @@ public class BrowserActivity extends Activity {
         // sekarang HARUS: clear (tunggu callback) -> restore (target)
         // -> load — persis seperti switchProfile(). Jangan load URL apa
         // pun sebelum clear selesai.
+        // v2.9: clear di sini HANYA COOKIE (clearCookiesOnly) — v2.1
+        // memakai clearWebViewData (cookie + WebStorage + clearCache +
+        // clearFormData) padahal yang bocor hanya cookie; penghapusan
+        // cache/storage itulah yang membuat tiap buka web jadi MUAT
+        // DINGIN (berat, layar hitam lama — bukti HP Wily 4 Des 2026
+        // ~13:46 WIB). Cache + localStorage kini DIPERTAHANKAN supaya
+        // halaman dimuat cepat dari cache; isolasi sesi tetap lewat
+        // cookie (itu yang menentukan akun login).
         // Pengecualian: recreate (mis. ganti tema) — CookieManager
         // sudah berisi cookie profil ini; pulihkan cookie tersimpan
         // dulu, lalu pulihkan state WebView (URL + riwayat + scroll).
@@ -1060,7 +1188,7 @@ public class BrowserActivity extends Activity {
                 }
             });
         } else {
-            clearWebViewData(new Runnable() {
+            clearCookiesOnly(new Runnable() {
                 @Override public void run() {
                     restoreCookies(profileId, new Runnable() {
                         @Override public void run() {
@@ -1188,9 +1316,9 @@ public class BrowserActivity extends Activity {
             if (errorReason != null) errorReason.setTextColor(MUTED);
         }
         // v2.3: overlay pindah akun ikut tema (dibangun sekali di onCreate).
-        if (switchOverlay != null) {
-            switchOverlay.setBackgroundColor(BG);
-            if (switchOverlayText != null) switchOverlayText.setTextColor(TEXT);
+        if (loadingOverlay != null) {
+            loadingOverlay.setBackgroundColor(BG);
+            if (loadingOverlayText != null) loadingOverlayText.setTextColor(TEXT);
         }
         updateThemeIcon();
         if (menuPanel != null) buildMenuItems();
@@ -1490,8 +1618,25 @@ public class BrowserActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
-        s.setAllowFileAccess(false);
+        // v2.9: file chooser butuh akses file + konten (Uri content://
+        // dari picker sistem + provider kamera sendiri). Dulu
+        // setAllowFileAccess(false) — file:// memang tidak dipakai lagi,
+        // tapi akses file diaktifkan supaya WebView tidak menolak Uri
+        // dari picker. setCacheMode LOAD_DEFAULT: muatan ulang memakai
+        // cache (halaman tidak dimuat dingin tiap buka/ganti — itulah
+        // salah satu penyebab "berat" di v2.8: cache dihapus tiap buka).
+        // setMediaPlaybackRequiresUserGesture(false): audio panggilan
+        // boleh jalan tanpa ketukan dulu. setRenderPriority(HIGH):
+        // render diutamakan (deprecated tapi masih ada di API 34).
+        s.setAllowFileAccess(true);
         s.setAllowContentAccess(true);
+        s.setCacheMode(WebSettings.LOAD_DEFAULT);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        try {
+            s.setRenderPriority(WebSettings.RenderPriority.HIGH);
+        } catch (Exception ignored) {
+            // WebView lama tanpa API ini — abaikan.
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         }
@@ -1523,6 +1668,14 @@ public class BrowserActivity extends Activity {
                 // akan ditampilkan ulang oleh onReceivedError).
                 pageLoadFailed = false;
                 hideErrorView();
+                // v2.9: tampilkan overlay loading sejak MULAI muat (bukan
+                // layar hitam kosong / halaman setengah render) — kecuali
+                // sedang pindah akun (overlay "Beralih ke..." sudah tampil,
+                // jangan timpa teksnya).
+                if (loadingOverlay == null
+                        || loadingOverlay.getVisibility() != View.VISIBLE) {
+                    showLoadingOverlay("Memuat muse.ai...");
+                }
                 // v2.3: load baru = kesempatan reload error baru (sekali).
                 pageLoadSeq++;
                 appErrorReloadedThisLoad = false;
@@ -1546,9 +1699,14 @@ public class BrowserActivity extends Activity {
                 if (pageLoadFailed) return;
                 if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
                     loadRetryCount = 0; // load sukses — reset hitungan retry.
-                    // v2.3: halaman selesai dimuat — overlay pindah akun
-                    // boleh turun (bila sedang tampil).
-                    hideSwitchOverlay();
+                    // v2.9: halaman selesai dimuat BELUM berarti konten
+                    // terlihat (SPA masih me-render) — overlay TIDAK
+                    // langsung turun; polling RENDER_CHECK_JS yang
+                    // menurunkannya bila konten benar-benar ter-render
+                    // (batas 10 detik, lalu turun paksa). Dulu
+                    // hideLoadingOverlay() langsung di sini — itulah yang
+                    // membiarkan layar hitam setengah panel terlihat.
+                    startRenderPoll();
                     prefs(profileId).edit()
                             .putString(MainActivity.KEY_LAST_URL, url)
                             .putLong(MainActivity.KEY_LAST_OPENED, System.currentTimeMillis())
@@ -1623,7 +1781,340 @@ public class BrowserActivity extends Activity {
                                 + code + "). Coba lagi.");
             }
         });
-        webView.setWebChromeClient(new WebChromeClient());
+        // v2.9: WebChromeClient KUSTOM — dulu `new WebChromeClient()`
+        // polos: <input type=file> (menu "+" Kamera/Foto/Video/File)
+        // dan panggilan suara/video TIDAK BISA jalan sama sekali
+        // (bukti HP Wily 4 Des 2026 ~13:46 WIB). Sekarang:
+        // onShowFileChooser (chooser galeri + kamera) dan
+        // onPermissionRequest (grant mic/kamera bila izin Android ada).
+        webView.setWebChromeClient(new WebChromeClient() {
+
+            /**
+             * v2.9: FILE CHOOSER — dipanggil WebView saat halaman meminta
+             * <input type=file> (menu "+" muse.ai: Kamera/Foto/Video/
+             * File). Membangun chooser gabungan: galeri/foto/video/file
+             * lewat ACTION_GET_CONTENT (tipe dari acceptTypes halaman;
+             * MODE_OPEN_MULTIPLE -> boleh pilih banyak) + intent kamera
+             * (foto dan/atau video, bila accept types mengizinkan dan
+             * izin CAMERA ada). Callback HARUS dipanggil tepat satu kali
+             * — lihat onActivityResult. Bila izin kamera belum ada,
+             * chooser DITANGGUHKAN (params disimpan) sampai pengguna
+             * menjawab dialog izin — callback tetap pending.
+             */
+            @Override
+            public boolean onShowFileChooser(WebView view,
+                                             ValueCallback<Uri[]> callback,
+                                             WebChromeClient.FileChooserParams params) {
+                if (fileChooserCallback != null) {
+                    // Chooser lama yang belum dijawab — jawab batal dulu
+                    // supaya callback tidak pernah menggantung dua kali.
+                    fileChooserCallback.onReceiveValue(null);
+                }
+                fileChooserCallback = callback;
+                String[] accept = params == null
+                        ? new String[0] : params.getAcceptTypes();
+                boolean multiple = params != null
+                        && params.getMode()
+                        == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE;
+                if ((FileChooserHelper.wantsImage(accept)
+                        || FileChooserHelper.wantsVideo(accept))
+                        && !hasCameraPermission()) {
+                    pendingChooserParams = params;
+                    requestMediaPermissions();
+                    return true; // callback pending — dijawab sesudah izin
+                }
+                launchFileChooser(accept, multiple);
+                return true;
+            }
+
+            /**
+             * v2.9: IZIN PANGGILAN — dipanggil WebView saat halaman
+             * meminta mic/kamera (ikon telepon / panggilan video muse.ai).
+             * Grant HANYA resource yang izin Android-nya sudah diberikan
+             * (lihat FileChooserHelper.grantedWebResources); resource
+             * lain (MIDI, protected media id) TIDAK PERNAH diberikan.
+             * Bila izin Android belum ada, minta dulu dan TANGGUHKAN
+             * keputusan sampai onRequestPermissionsResult — jangan
+             * langsung deny (panggilan tidak akan pernah jalan).
+             */
+            @Override
+            public void onPermissionRequest(
+                    final android.webkit.PermissionRequest request) {
+                if (request == null) return;
+                String[] resources = request.getResources();
+                if (resources == null || resources.length == 0) {
+                    try {
+                        request.deny();
+                    } catch (Exception ignored) {
+                    }
+                    return;
+                }
+                boolean audioOk = hasRecordAudioPermission();
+                boolean videoOk = hasCameraPermission();
+                String[] grant = FileChooserHelper.grantedWebResources(
+                        resources, audioOk, videoOk);
+                if (!FileChooserHelper.needsAndroidPermission(
+                        resources, audioOk, videoOk)) {
+                    try {
+                        if (grant.length > 0) request.grant(grant);
+                        else request.deny();
+                    } catch (Exception ignored) {
+                    }
+                    return;
+                }
+                if (pendingPermissionRequest != null) {
+                    try {
+                        pendingPermissionRequest.deny();
+                    } catch (Exception ignored) {
+                    }
+                }
+                pendingPermissionRequest = request;
+                requestMediaPermissions();
+            }
+        });
+    }
+
+    // ---------- File chooser + izin media (v2.9) ----------
+
+    private boolean hasCameraPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        return checkSelfPermission(Manifest.permission.CAMERA)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasRecordAudioPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        return checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /**
+     * Minta izin runtime CAMERA + RECORD_AUDIO yang belum diberikan.
+     * Dipanggil saat browser dibuka (onCreate) dan saat dipakai
+     * (chooser kamera / panggilan). Dialog sistem hanya muncul sampai
+     * diberikan; bila ditolak, onRequestPermissionsResult memberi toast
+     * yang jelas (jangan crash, jangan diam).
+     */
+    private void requestMediaPermissions() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+        ArrayList<String> missing = new ArrayList<String>();
+        if (!hasCameraPermission()) missing.add(Manifest.permission.CAMERA);
+        if (!hasRecordAudioPermission()) {
+            missing.add(Manifest.permission.RECORD_AUDIO);
+        }
+        if (missing.isEmpty()) return;
+        try {
+            requestPermissions(missing.toArray(new String[0]),
+                    REQ_MEDIA_PERMISSIONS);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * Luncurkan chooser file: ACTION_GET_CONTENT (tipe dari acceptTypes
+     * halaman; "*\/*" bila kosong/lebih dari satu + EXTRA_MIME_TYPES)
+     * + intent kamera (foto dan/atau video) sebagai EXTRA_INITIAL_INTENTS.
+     * File kamera dibuat dulu di cacheDir/muse-uploads dan dibagikan
+     * lewat MuseFileProvider (content://) — file:// dilarang API 24+.
+     */
+    private void launchFileChooser(String[] acceptTypes, boolean multiple) {
+        String[] mimes = FileChooserHelper.mimeTypesForAccept(acceptTypes);
+        Intent content = new Intent(Intent.ACTION_GET_CONTENT);
+        content.addCategory(Intent.CATEGORY_OPENABLE);
+        if (mimes.length == 1) {
+            content.setType(mimes[0]);
+        } else {
+            content.setType("*/*");
+            if (mimes.length > 1) {
+                content.putExtra(Intent.EXTRA_MIME_TYPES, mimes);
+            }
+        }
+        if (multiple) content.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+
+        ArrayList<Intent> extra = new ArrayList<Intent>();
+        cameraPhotoUri = null;
+        cameraPhotoFile = null;
+        cameraVideoUri = null;
+        cameraVideoFile = null;
+        if (hasCameraPermission()) {
+            if (FileChooserHelper.wantsImage(acceptTypes)) {
+                try {
+                    File photo = MuseFileProvider.newUploadFile(
+                            this, "foto", ".jpg");
+                    Uri uri = MuseFileProvider.uriForFile(this, photo);
+                    Intent cam = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+                    cam.putExtra(MediaStore.EXTRA_OUTPUT, uri);
+                    cam.setClipData(ClipData.newUri(
+                            getContentResolver(), "Foto", uri));
+                    cam.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                            | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    cameraPhotoUri = uri;
+                    cameraPhotoFile = photo;
+                    extra.add(cam);
+                } catch (Exception ignored) {
+                }
+            }
+            if (FileChooserHelper.wantsVideo(acceptTypes)) {
+                try {
+                    File video = MuseFileProvider.newUploadFile(
+                            this, "video", ".mp4");
+                    Uri uri = MuseFileProvider.uriForFile(this, video);
+                    Intent cam = new Intent(MediaStore.ACTION_VIDEO_CAPTURE);
+                    cam.putExtra(MediaStore.EXTRA_OUTPUT, uri);
+                    cam.setClipData(ClipData.newUri(
+                            getContentResolver(), "Video", uri));
+                    cam.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                            | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    cameraVideoUri = uri;
+                    cameraVideoFile = video;
+                    extra.add(cam);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        Intent chooser = new Intent(Intent.ACTION_CHOOSER);
+        chooser.putExtra(Intent.EXTRA_INTENT, content);
+        if (!extra.isEmpty()) {
+            chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS,
+                    extra.toArray(new Parcelable[0]));
+        }
+        chooser.putExtra(Intent.EXTRA_TITLE, "Pilih file");
+        try {
+            startActivityForResult(chooser, REQ_FILE_CHOOSER);
+        } catch (Exception e) {
+            // Tidak ada aplikasi picker/kamera — jawab batal, jangan gantung.
+            ValueCallback<Uri[]> cb = fileChooserCallback;
+            fileChooserCallback = null;
+            if (cb != null) cb.onReceiveValue(null);
+            Toast.makeText(this, "Tidak ada aplikasi untuk memilih file.",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /**
+     * Jawab callback file chooser TEPAT SATU KALI: hasil pilih (satu /
+     * banyak Uri dari picker), hasil kamera (data intent kosong —
+     * pakai file kamera yang terisi, foto dulu lalu video), atau null
+     * bila batal. File kamera kosong yang tidak terpakai dibersihkan.
+     */
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_FILE_CHOOSER) return;
+        ValueCallback<Uri[]> cb = fileChooserCallback;
+        fileChooserCallback = null;
+        if (cb == null) return;
+        Uri[] result = null;
+        if (resultCode == RESULT_OK) {
+            if (data != null) {
+                if (data.getClipData() != null) {
+                    int n = data.getClipData().getItemCount();
+                    ArrayList<Uri> list = new ArrayList<Uri>();
+                    for (int i = 0; i < n; i++) {
+                        Uri u = data.getClipData().getItemAt(i).getUri();
+                        if (u != null) list.add(u);
+                    }
+                    if (!list.isEmpty()) result = list.toArray(new Uri[0]);
+                } else if (data.getData() != null) {
+                    result = new Uri[]{data.getData()};
+                }
+            }
+            if (result == null) {
+                if (cameraPhotoFile != null && cameraPhotoFile.exists()
+                        && cameraPhotoFile.length() > 0) {
+                    result = new Uri[]{cameraPhotoUri};
+                } else if (cameraVideoFile != null && cameraVideoFile.exists()
+                        && cameraVideoFile.length() > 0) {
+                    result = new Uri[]{cameraVideoUri};
+                }
+            }
+        }
+        // Bersihkan file kamera kosong yang tidak terpakai.
+        try {
+            if (result == null || result.length == 0
+                    || (cameraPhotoFile != null && cameraPhotoFile.length() == 0)) {
+                if (cameraPhotoFile != null) cameraPhotoFile.delete();
+            }
+            if (result == null || result.length == 0
+                    || (cameraVideoFile != null && cameraVideoFile.length() == 0)) {
+                if (cameraVideoFile != null) cameraVideoFile.delete();
+            }
+        } catch (Exception ignored) {
+        }
+        cameraPhotoUri = null;
+        cameraPhotoFile = null;
+        cameraVideoUri = null;
+        cameraVideoFile = null;
+        cb.onReceiveValue(result); // null = batal
+    }
+
+    /**
+     * Jawaban dialog izin runtime: (1) keputusan panggilan web yang
+     * ditangguhkan — grant resource yang izinnya kini ada, deny sisanya;
+     * (2) chooser file yang ditangguhkan — luncurkan (tanpa kamera bila
+     * izin kamera tetap ditolak, + toast jelas); (3) bila tidak ada yang
+     * tertunda (izin diminta saat browser dibuka) dan masih ada yang
+     * ditolak — toast sekali supaya pengguna tahu kenapa Kamera /
+     * Panggilan tidak bisa dipakai.
+     */
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+                                           int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_MEDIA_PERMISSIONS) return;
+        boolean hadPending = false;
+        if (pendingPermissionRequest != null) {
+            hadPending = true;
+            android.webkit.PermissionRequest req = pendingPermissionRequest;
+            pendingPermissionRequest = null;
+            if (!isFinishing() && !isDestroyed()) {
+                String[] resources = req.getResources();
+                String[] grant = FileChooserHelper.grantedWebResources(
+                        resources, hasRecordAudioPermission(),
+                        hasCameraPermission());
+                try {
+                    if (grant.length > 0) req.grant(grant);
+                    else req.deny();
+                } catch (Exception ignored) {
+                }
+                if (grant.length == 0) {
+                    Toast.makeText(this,
+                            "Izin mikrofon/kamera belum diberikan — "
+                                    + "panggilan tidak bisa dipakai.",
+                            Toast.LENGTH_LONG).show();
+                }
+            }
+        }
+        if (pendingChooserParams != null) {
+            hadPending = true;
+            WebChromeClient.FileChooserParams params = pendingChooserParams;
+            pendingChooserParams = null;
+            if (isFinishing() || isDestroyed()) {
+                if (fileChooserCallback != null) {
+                    fileChooserCallback.onReceiveValue(null);
+                    fileChooserCallback = null;
+                }
+            } else {
+                String[] accept = params.getAcceptTypes();
+                boolean multiple = params.getMode()
+                        == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE;
+                launchFileChooser(accept, multiple);
+                if (!hasCameraPermission()
+                        && (FileChooserHelper.wantsImage(accept)
+                        || FileChooserHelper.wantsVideo(accept))) {
+                    Toast.makeText(this,
+                            "Izin kamera belum diberikan — pilih dari galeri/file.",
+                            Toast.LENGTH_LONG).show();
+                }
+            }
+        }
+        if (!hadPending
+                && (!hasCameraPermission() || !hasRecordAudioPermission())) {
+            Toast.makeText(this,
+                    "Izin kamera & mikrofon belum diberikan — "
+                            + "Kamera dan Panggilan tidak bisa dipakai.",
+                    Toast.LENGTH_LONG).show();
+        }
     }
 
     // ---------- Error koneksi + retry otomatis (v1.7) ----------
@@ -1663,6 +2154,14 @@ public class BrowserActivity extends Activity {
             return;
         }
         hideErrorView();
+        // v2.9: overlay loading tampil sejak MULAI muat (kecuali sedang
+        // pindah akun — overlay "Beralih ke..." sudah tampil, jangan
+        // timpa teksnya); turunnya diatur polling render di
+        // onPageFinished, bukan langsung di sini.
+        if (loadingOverlay == null
+                || loadingOverlay.getVisibility() != View.VISIBLE) {
+            showLoadingOverlay("Memuat muse.ai...");
+        }
         webView.loadUrl(url);
     }
 
@@ -1694,7 +2193,7 @@ public class BrowserActivity extends Activity {
     private void showError(String title, String reason) {
         if (errorView == null) return;
         // v2.3: overlay pindah akun tidak boleh menutupi tampilan error.
-        hideSwitchOverlay();
+        hideLoadingOverlay();
         if (errorTitle != null) errorTitle.setText(title);
         if (errorReason != null) errorReason.setText(reason);
         errorView.setVisibility(View.VISIBLE);
@@ -2320,30 +2819,17 @@ public class BrowserActivity extends Activity {
     }
 
     /** Hapus semua cookie + storage WebView, jalankan `after` setelah callback selesai. */
-    private void clearWebViewData(final Runnable after) {
-        CookieManager cm = CookieManager.getInstance();
-        cm.removeAllCookies(new ValueCallback<Boolean>() {
-            @Override
-            public void onReceiveValue(Boolean value) {
-                WebStorage.getInstance().deleteAllData();
-                if (webView != null) {
-                    webView.clearCache(true);
-                    webView.clearHistory();
-                    webView.clearFormData();
-                }
-                CookieManager.getInstance().flush();
-                if (after != null) after.run();
-            }
-        });
-    }
-
     /** v2.3: HANYA hapus COOKIE (sesi), tunggu callback removeAllCookies.
-     *  Dipakai PINDAH AKUN — WebStorage/localStorage + cache TIDAK
-     *  disentuh supaya halaman dimuat cepat dari cache dan SPA muse.ai
-     *  tidak kehilangan state (itu yang dulu memicu layar hitam lama +
-     *  "Kesalahan Aplikasi"). Isolasi sesi tetap terjaga: akun login
-     *  ditentukan cookie, dan cookie lama sudah bersih sebelum cookie
-     *  target dipulihkan. */
+     *  Dipakai PINDAH AKUN dan BUKA PROFIL (onCreate, v2.9) — WebStorage /
+     *  localStorage + cache TIDAK disentuh supaya halaman dimuat cepat
+     *  dari cache dan SPA muse.ai tidak kehilangan state (dulu penghapusan
+     *  itu yang bikin halaman dimuat dingin + "Kesalahan Aplikasi" saat
+     *  switch, dan muat dingin + layar hitam lama saat buka). Isolasi
+     *  sesi tetap terjaga: akun login ditentukan cookie, dan cookie lama
+     *  sudah bersih sebelum cookie target dipulihkan. v2.9: method
+     *  clearWebViewData (penuh: cookie + WebStorage + clearCache +
+     *  clearFormData) DIHAPUS — tidak ada lagi pemanggilnya, dan tidak
+     *  boleh ada lagi clearCache di alur buka/ganti. */
     private void clearCookiesOnly(final Runnable after) {
         CookieManager cm = CookieManager.getInstance();
         cm.removeAllCookies(new ValueCallback<Boolean>() {
@@ -2355,10 +2841,13 @@ public class BrowserActivity extends Activity {
         });
     }
 
-    /** v2.3: overlay loading saat PINDAH AKUN — latar BG tidak transparan
-     *  (menutupi chat lama + layar hitam WebView), spinner + teks.
-     *  Dibangun sekali di onCreate (lihat webFrame), dipakai ulang. */
-    private LinearLayout buildSwitchOverlay() {
+    /** v2.3/v2.9: overlay loading — latar BG tidak transparan (menutupi
+     *  chat lama + layar hitam WebView), spinner + teks. Dibangun sekali
+     *  di onCreate (lihat webFrame), dipakai ulang untuk PINDAH AKUN
+     *  ("Beralih ke <nama>...") DAN MUAT AWAL / navigasi ("Memuat
+     *  muse.ai..."). v2.9: overlay HANYA turun bila konten benar-benar
+     *  ter-render (startRenderPoll) — bukan di onPageFinished. */
+    private LinearLayout buildLoadingOverlay() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(android.view.Gravity.CENTER);
@@ -2379,23 +2868,51 @@ public class BrowserActivity extends Activity {
         t.setSingleLine(true);
         t.setEllipsize(android.text.TextUtils.TruncateAt.END);
         box.addView(t);
-        switchOverlayText = t;
+        loadingOverlayText = t;
         return box;
     }
 
-    private void showSwitchOverlay(String targetName) {
-        if (switchOverlay == null) return;
-        if (switchOverlayText != null) {
-            switchOverlayText.setText("Beralih ke " + targetName + "...");
+    /**
+     * Tampilkan overlay loading dengan teks yang diberikan. Watchdog
+     * 15 detik dijadwalkan: bila load tidak kunjung selesai (mis.
+     * onPageFinished tidak datang), overlay tetap turun sendiri —
+     * tidak boleh nyangkut selamanya.
+     */
+    private void showLoadingOverlay(String text) {
+        if (loadingOverlay == null) return;
+        if (loadingOverlayText != null && text != null) {
+            loadingOverlayText.setText(text);
         }
-        switchOverlay.setVisibility(View.VISIBLE);
+        loadingOverlay.setVisibility(View.VISIBLE);
         // Overlay harus di atas WebView (z-order = urutan addView) —
         // bringToFront menjaga bila errorView sempat naik.
-        switchOverlay.bringToFront();
+        loadingOverlay.bringToFront();
+        loadingSeq++;
+        loadingWatchdogSeq = loadingSeq;
+        loadingHandler.removeCallbacks(loadingWatchdogRunnable);
+        loadingHandler.postDelayed(loadingWatchdogRunnable, 15000);
     }
 
-    private void hideSwitchOverlay() {
-        if (switchOverlay != null) switchOverlay.setVisibility(View.GONE);
+    private void hideLoadingOverlay() {
+        loadingHandler.removeCallbacks(loadingPollRunnable);
+        loadingHandler.removeCallbacks(loadingWatchdogRunnable);
+        if (loadingOverlay != null) loadingOverlay.setVisibility(View.GONE);
+    }
+
+    /**
+     * v2.9: mulai polling render sesudah onPageFinished — overlay turun
+     * HANYA bila RENDER_CHECK_JS '1' (konten benar-benar ter-render),
+     * dicek tiap 400 ms; bila 10 detik belum ter-render, turun paksa
+     * (fallback). Dipanggil dari onPageFinished, bukan hide langsung.
+     */
+    private void startRenderPoll() {
+        if (loadingOverlay == null
+                || loadingOverlay.getVisibility() != View.VISIBLE) {
+            return; // tidak ada overlay yang menunggu — tidak perlu polling
+        }
+        loadingPollDeadlineMs = System.currentTimeMillis() + 10000;
+        loadingHandler.removeCallbacks(loadingPollRunnable);
+        loadingHandler.post(loadingPollRunnable);
     }
 
     /** v2.3: cek SEKARANG apakah halaman menampilkan error boundary SPA
@@ -2451,7 +2968,7 @@ public class BrowserActivity extends Activity {
         appErrorHandler.removeCallbacks(appErrorCheckRunnable);
         loadRetryCount = 0; // profil baru = hitungan retry baru.
         final String targetName = MainActivity.getProfileName(this, targetId);
-        showSwitchOverlay(targetName);
+        showLoadingOverlay("Beralih ke " + targetName + "...");
         try {
             saveCookies(profileId);
         } catch (Exception ignored) {
@@ -2469,7 +2986,7 @@ public class BrowserActivity extends Activity {
                             public void run() {
                                 if (isFinishing() || isDestroyed() || webView == null) {
                                     switching = false;
-                                    hideSwitchOverlay();
+                                    hideLoadingOverlay();
                                     return;
                                 }
                                 try {
@@ -2481,7 +2998,7 @@ public class BrowserActivity extends Activity {
                                     // v1.7: lewat helper — koneksi diperiksa dulu.
                                     loadCurrentProfileUrl();
                                 } catch (Exception ignored) {
-                                    hideSwitchOverlay();
+                                    hideLoadingOverlay();
                                 } finally {
                                     switching = false;
                                 }
@@ -2830,6 +3347,17 @@ public class BrowserActivity extends Activity {
         // -> tidak ada lagi profil aktif.
         switchHandler.removeCallbacksAndMessages(null);
         appErrorHandler.removeCallbacksAndMessages(null);
+        // v2.9: batalkan polling/watchdog overlay loading + buang
+        // permintaan izin web yang tertunda (tidak boleh dijawab
+        // sesudah activity hancur); callback chooser yang tertunda
+        // dijawab batal supaya WebView tidak menggantung.
+        loadingHandler.removeCallbacksAndMessages(null);
+        pendingPermissionRequest = null;
+        pendingChooserParams = null;
+        if (fileChooserCallback != null) {
+            fileChooserCallback.onReceiveValue(null);
+            fileChooserCallback = null;
+        }
         clearActiveProfileMarker();
         if (webView != null) {
             webView.destroy();

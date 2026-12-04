@@ -4,6 +4,18 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- v2.9: unggah file + panggilan di WebView. CAMERA untuk foto/video
+         dari menu "+" dan panggilan video; RECORD_AUDIO untuk panggilan
+         suara. Keduanya izin runtime (diminta saat browser dibuka +
+         saat dipakai); ditolak pun aplikasi tetap jalan (toast jelas).
+         READ_EXTERNAL_STORAGE TIDAK ditambahkan: file dipilih lewat
+         picker sistem (ACTION_GET_CONTENT) yang memberi Uri + izin
+         sendiri, dan file kamera dibuat di direktori privat aplikasi —
+         tidak ada alur kode yang membaca storage langsung. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <application
         android:allowBackup="true"
@@ -26,5 +38,15 @@
             android:exported="false"
             android:label="Muse"
             android:configChanges="orientation|screenSize|keyboardHidden" />
+        <!-- v2.9: provider file kamera/unggah (murni framework, tanpa
+             androidx) — melayani cacheDir/muse-uploads lewat
+             content://com.wily.musemulti.fileprovider/uploads/<nama>.
+             Tidak diekspor; Uri dibagikan per-intent lewat
+             FLAG_GRANT_*_URI_PERMISSION. file:// dilarang API 24+. -->
+        <provider
+            android:name=".MuseFileProvider"
+            android:authorities="com.wily.musemulti.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>
