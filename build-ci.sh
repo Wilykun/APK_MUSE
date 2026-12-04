@@ -48,14 +48,14 @@ echo "== 2. aapt2 link (minSdk 21, targetSdk 28) =="
 
 echo "== 3. javac (Java 8 target, android.jar API 34) =="
 find "$BUILD_DIR/gen" -name '*.java' > "$BUILD_DIR/sources.txt"
+# Semua file Java ikut dikompilasi otomatis — jangan daftar manual satu per
+# satu: file baru (mis. ProfileStats.java di v2.0) terlewat dari daftar
+# manual dan bikin build CI gagal "cannot find symbol", padahal build
+# manual lokal jalan karena daftarnya sudah diperbarui.
+find "$ROOT/app/src/main/java" -name '*.java' >> "$BUILD_DIR/sources.txt"
 javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$ANDROID_JAR" \
   -cp "$ANDROID_JAR" -d "$BUILD_DIR/classes" \
-  @"$BUILD_DIR/sources.txt" \
-  "$ROOT/app/src/main/java/com/wily/musemulti/MainActivity.java" \
-  "$ROOT/app/src/main/java/com/wily/musemulti/BrowserActivity.java" \
-  "$ROOT/app/src/main/java/com/wily/musemulti/LoginStatus.java" \
-  "$ROOT/app/src/main/java/com/wily/musemulti/AvatarPick.java" \
-  "$ROOT/app/src/main/java/com/wily/musemulti/ProfileAvatar.java"
+  @"$BUILD_DIR/sources.txt"
 
 echo "== 4. d8 -> classes.dex =="
 cd "$BUILD_DIR/classes" && jar cf "$BUILD_DIR/classes.jar" . && cd "$BUILD_DIR"
