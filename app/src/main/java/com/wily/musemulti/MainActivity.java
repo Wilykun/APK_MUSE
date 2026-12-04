@@ -133,6 +133,21 @@ import java.util.Locale;
  * RESET per jenis token ("Reset: ..." dari halaman, "Reset: —" bila
  * tidak ada — tanpa tanggal karangan), TOKEN_JS kini
  * "FC|FP|FR|XC|XP|XR".
+ * v2.6 (permintaan Wily, 4 Des 2026 ~11:28–11:29 WIB): (a) header
+ * STATISTIK didesain ulang jadi HEADER BOX full-width (cardBg() +
+ * border hijau, gaya sama dengan box statistik): garis pendek hijau
+ * — ikon chart SVG (ic_chart baru, tint GREEN) — teks "STATISTIK"
+ * — garis pendek hijau, semua rata tengah (judul polos + divider
+ * v2.4 masih dinilai tidak rapi); (b) penanda akun AKTIF lebih jelas
+ * (lihat BrowserActivity): baris aktif di dialog "Pindah profil Muse"
+ * ber-border hijau + tint hijau + ikon centang di ujung kanan, dan
+ * titik hijau di avatar toolbar diperbesar (14dp + ring 2dp); (c) area
+ * login kartu HORIZONTAL — "LOGIN HH:MM:SS" kiri + "UPTIME HH:MM:SS"
+ * kanan (durasi sesi yang sama), keduanya berdetak realtime tiap
+ * detik (siklus Handler terverifikasi: stop hanya di onPause/onDestroy,
+ * jadi tidak pernah stuck setelah kembali dari browser/pindah akun);
+ * baris "Terakhir login: <tanggal>" dihapus dari kartu — tanggal tetap
+ * ada di box TERAKHIR LOGIN seksi STATISTIK.
  * Bukan aplikasi resmi Meta/Muse. Login manual oleh pengguna,
  * cookie/sesi hanya disimpan lokal di HP ini (SharedPreferences privat).
  */
@@ -160,7 +175,9 @@ public class MainActivity extends Activity {
     // realtime di kartu. Dihapus saat logout/reset/flag jadi false.
     public static final String KEY_LOGIN_SINCE = "login_since";
     // v1.5: riwayat login, entri "dd MMM yyyy HH:mm" dipisah "|", maks 10,
-    // terbaru dulu. Hanya baris "Terakhir login: ..." yang ditampilkan.
+    // terbaru dulu. Dipakai box TERAKHIR LOGIN di STATISTIK + sub dialog
+    // Pindah Profil; v2.6 kartu profil tidak lagi menampilkan baris
+    // "Terakhir login: ..." (diganti UPTIME yang berdetak).
     public static final String KEY_LOGIN_HISTORY = "login_history";
     // v1.8: URL avatar akun Muse yang terakhir berhasil diunduh (dipakai
     // untuk melewati unduhan ulang bila URL tidak berubah). File gambarnya
@@ -288,6 +305,11 @@ public class MainActivity extends Activity {
     // di-rebuild — supaya tidak kedip dan scroll tidak reset.
     private final Handler timerHandler = new Handler();
     private final java.util.Map<Integer, TextView> timerViews =
+            new java.util.LinkedHashMap<Integer, TextView>();
+    // v2.6: TextView UPTIME per profil (durasi sesi, sama dengan timer
+    // LOGIN) — ditampilkan berdampingan dengan LOGIN di satu baris
+    // horizontal kartu ("LOGIN HH:MM:SS" kiri, "UPTIME HH:MM:SS" kanan).
+    private final java.util.Map<Integer, TextView> uptimeViews =
             new java.util.LinkedHashMap<Integer, TextView>();
     private final Runnable timerRunnable = new Runnable() {
         @Override public void run() {
@@ -775,6 +797,7 @@ public class MainActivity extends Activity {
 
     private void buildProfileCards() {
         timerViews.clear();
+        uptimeViews.clear(); // v2.6: UPTIME ikut di-rebuild bersama LOGIN.
         updateThemeIcon();
         updateSummary();
         buildStatsSection();
@@ -832,28 +855,57 @@ public class MainActivity extends Activity {
         }
         int belumLogin = total - loggedIn;
 
-        // v2.4: judul STATISTIK RATA TENGAH (dulu rata kiri dan terpotong
-        // di tepi layar, bukti screenshot Wily 4 Des 2026 ~10:37 WIB) —
-        // lebar MATCH_PARENT + gravity CENTER seperti isi box-nya, font
-        // pixel yang sama, divider tipis hijau di bawahnya juga di tengah.
+        // v2.6 (permintaan Wily, 4 Des 2026 ~11:28 WIB): header STATISTIK
+        // didesain ulang jadi HEADER BOX full-width — teks polos + divider
+        // v2.4 MASIH dinilai tidak rapi ("harusnya ada simbol kok polos
+        // itu"). Kotak header sendiri (cardBg() + border hijau, gaya sama
+        // dengan box statistik): di dalamnya rata tengah, garis pendek
+        // hijau — ikon chart SVG (ic_chart, tint GREEN) — teks
+        // "STATISTIK" font pixel — garis pendek hijau. Ikon + teks satu
+        // baris, vertikal center; lebar pas HP 390px (isi ~209dp dari
+        // ~358dp lebar konten, tidak terpotong, tidak overflow).
+        LinearLayout statHeader = new LinearLayout(this);
+        statHeader.setOrientation(LinearLayout.HORIZONTAL);
+        statHeader.setGravity(Gravity.CENTER);
+        statHeader.setBackground(cardBg());
+        statHeader.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        headerLp.setMargins(0, 0, 0, dp(8));
+        statHeader.setLayoutParams(headerLp);
+        View lineL = new View(this);
+        lineL.setBackgroundColor(GREEN);
+        lineL.setLayoutParams(new LinearLayout.LayoutParams(dp(24), dp(2)));
+        statHeader.addView(lineL);
+        View gap1 = new View(this);
+        gap1.setLayoutParams(new LinearLayout.LayoutParams(dp(8),
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        statHeader.addView(gap1);
+        android.widget.ImageView chartIc = new android.widget.ImageView(this);
+        chartIc.setImageResource(R.drawable.ic_chart);
+        chartIc.setColorFilter(GREEN);
+        LinearLayout.LayoutParams chartLp = new LinearLayout.LayoutParams(dp(22), dp(22));
+        chartLp.setMargins(0, 0, dp(8), 0);
+        chartIc.setLayoutParams(chartLp);
+        statHeader.addView(chartIc);
         TextView title = new TextView(this);
         title.setText("STATISTIK");
         title.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         title.setTextSize(14);
         title.setTextColor(GREEN);
         title.setLetterSpacing(0.12f);
-        title.setGravity(Gravity.CENTER);
-        title.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
+        title.setSingleLine(true);
+        statHeader.addView(title);
+        View gap2 = new View(this);
+        gap2.setLayoutParams(new LinearLayout.LayoutParams(dp(8),
                 ViewGroup.LayoutParams.WRAP_CONTENT));
-        statsContainer.addView(title);
-        View titleDiv = new View(this);
-        titleDiv.setBackgroundColor(GREEN);
-        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(dp(120), dp(2));
-        divLp.gravity = Gravity.CENTER_HORIZONTAL;
-        divLp.setMargins(0, dp(6), 0, dp(10));
-        titleDiv.setLayoutParams(divLp);
-        statsContainer.addView(titleDiv);
+        statHeader.addView(gap2);
+        View lineR = new View(this);
+        lineR.setBackgroundColor(GREEN);
+        lineR.setLayoutParams(new LinearLayout.LayoutParams(dp(24), dp(2)));
+        statHeader.addView(lineR);
+        statsContainer.addView(statHeader);
 
         statsContainer.addView(statsGridRow(
                 statCell(R.drawable.ic_user, String.valueOf(loggedIn) + "/" + total, "PROFIL LOGIN", null, 20),
@@ -1679,18 +1731,34 @@ public class MainActivity extends Activity {
         timerHandler.removeCallbacks(timerRunnable);
     }
 
-    /** Update HANYA teks timer (tiap 1 detik) — daftar tidak di-rebuild. */
+    /** Update HANYA teks timer (tiap 1 detik) — daftar tidak di-rebuild.
+     *  v2.6: LOGIN dan UPTIME di-update bersamaan (durasi sesi yang sama).
+     *  Siklus Handler terverifikasi: onResume -> buildProfileCards
+     *  (map diisi ulang) -> startLoginTimer (update langsung + postDelayed
+     *  1 detik); timerRunnable memanggil updateLoginTimers lalu
+     *  me-repost dirinya sendiri; stop HANYA di onPause/onDestroy — jadi
+     *  timer TIDAK PERNAH berhenti/stuck saat halaman awal terlihat,
+     *  termasuk setelah kembali dari browser dan setelah pindah akun
+     *  (buildProfileCards dari dialog pun tidak menghentikan runnable
+     *  yang sedang jalan — map yang sama diisi ulang dan langsung
+     *  di-update lagi). */
     private void updateLoginTimers() {
         long now = System.currentTimeMillis();
         for (java.util.Map.Entry<Integer, TextView> e : timerViews.entrySet()) {
             TextView tv = e.getValue();
+            TextView uv = uptimeViews.get(e.getKey());
             long since = prefs(e.getKey()).getLong(KEY_LOGIN_SINCE, 0);
             if (since <= 0 || !isProfileLoggedIn(e.getKey())) {
                 tv.setVisibility(View.GONE);
+                if (uv != null) uv.setVisibility(View.GONE);
                 continue;
             }
             tv.setVisibility(View.VISIBLE);
             tv.setText("LOGIN " + formatElapsed(now - since));
+            if (uv != null) {
+                uv.setVisibility(View.VISIBLE);
+                uv.setText("UPTIME " + formatElapsed(now - since));
+            }
         }
         // v1.9: total waktu login di seksi STATISTIK ikut berdetak.
         if (statsTotalLoginTime != null) {
@@ -1926,8 +1994,17 @@ public class MainActivity extends Activity {
         chip.setLayoutParams(chipLp);
         card.addView(chip);
 
-        // Timer login realtime v1.5 (HANYA kalau sudah login, bukan 00:00:00).
-        // Monospace 12sp, hijau, di bawah chip — tidak menutupi tombol apa pun.
+        // v2.6: area login kartu HORIZONTAL — satu baris berisi "LOGIN
+        // HH:MM:SS" di kiri dan "UPTIME HH:MM:SS" di kanan (durasi sesi
+        // yang sama, keduanya berdetak realtime tiap detik lewat
+        // updateLoginTimers). Baris "Terakhir login: <tanggal>" DIHAPUS
+        // dari kartu — tanggal terakhir login TIDAK HILANG, tetap ada di
+        // box "TERAKHIR LOGIN" seksi STATISTIK (lastLoginBox). Muat di HP:
+        // "LOGIN 00:00:00" ~94dp + "UPTIME 00:00:00" ~101dp = ~195dp,
+        // jauh di bawah ~358dp lebar konten (waktu selalu 8 karakter,
+        // tidak pernah melebar). Monospace 12sp, hijau, di bawah chip.
+        LinearLayout loginRow = new LinearLayout(this);
+        loginRow.setOrientation(LinearLayout.HORIZONTAL);
         TextView timerView = new TextView(this);
         timerView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         timerView.setTextSize(12);
@@ -1935,31 +2012,37 @@ public class MainActivity extends Activity {
         timerView.setSingleLine(true);
         timerView.setEllipsize(TextUtils.TruncateAt.END);
         timerView.setPadding(0, dp(2), 0, 0);
+        timerView.setGravity(Gravity.LEFT);
+        timerView.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView uptimeView = new TextView(this);
+        uptimeView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        uptimeView.setTextSize(12);
+        uptimeView.setTextColor(GREEN);
+        uptimeView.setSingleLine(true);
+        uptimeView.setEllipsize(TextUtils.TruncateAt.END);
+        uptimeView.setPadding(0, dp(2), 0, 0);
+        uptimeView.setGravity(Gravity.RIGHT);
+        uptimeView.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         if (active) {
             long since = p.getLong(KEY_LOGIN_SINCE, 0);
-            timerView.setText(since > 0
-                    ? "LOGIN " + formatElapsed(System.currentTimeMillis() - since)
-                    : "LOGIN --:--:--");
+            String t = since > 0
+                    ? formatElapsed(System.currentTimeMillis() - since)
+                    : "--:--:--";
+            timerView.setText("LOGIN " + t);
+            uptimeView.setText("UPTIME " + t);
             timerView.setVisibility(View.VISIBLE);
+            uptimeView.setVisibility(View.VISIBLE);
             timerViews.put(profileId, timerView);
+            uptimeViews.put(profileId, uptimeView);
         } else {
             timerView.setVisibility(View.GONE);
+            uptimeView.setVisibility(View.GONE);
         }
-        card.addView(timerView);
-
-        // Riwayat login terakhir v1.5: satu baris kecil di bawah timer.
-        String hist = p.getString(KEY_LOGIN_HISTORY, "");
-        if (hist != null && !hist.isEmpty()) {
-            TextView histView = new TextView(this);
-            histView.setText("Terakhir login: " + hist.split("\\|")[0]);
-            histView.setTypeface(Typeface.MONOSPACE);
-            histView.setTextSize(11);
-            histView.setTextColor(MUTED);
-            histView.setSingleLine(true);
-            histView.setEllipsize(TextUtils.TruncateAt.END);
-            histView.setPadding(0, dp(2), 0, 0);
-            card.addView(histView);
-        }
+        loginRow.addView(timerView);
+        loginRow.addView(uptimeView);
+        card.addView(loginRow);
 
         // Baris tombol 1 (v1.2): BUKA/LOGIN selebar kartu, lebih menonjol.
         // v2.2: tombol AKURAT per state — SUDAH LOGIN: "BUKA" + ikon play

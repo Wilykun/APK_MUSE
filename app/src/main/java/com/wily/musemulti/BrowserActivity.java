@@ -547,9 +547,15 @@ public class BrowserActivity extends Activity {
     //    per load (appErrorReloadedThisLoad). Bila masih error, tombol
     //    "Muat ulang" bawaan halaman yang bekerja.
     //  - Penanda profil aktif di toolbar: titik hijau di sudut avatar
-    //    (toolbarActiveDot) + "(aktif)" hijau di samping nama
+    //    (toolbarActiveDot, v2.6 diperbesar 14dp + ring 2dp supaya
+    //    terbaca di atas foto apa pun) + "(aktif)" hijau di samping nama
     //    (updateToolbar) — selalu benar karena toolbar selalu menampilkan
     //    profil yang sedang dibuka.
+    //  - v2.6: baris profil AKTIF di dialog Pindah profil menonjol —
+    //    border hijau + tint hijau tipis (activeRowBg) + ikon centang
+    //    di ujung kanan (buildPickerRow); "(aktif)" tetap ada di nama.
+    //    Penanda berubah realtime: dialog dibangun ulang tiap dibuka,
+    //    KEY_ACTIVE_PROFILE ditulis di onCreate + switchProfile.
     private LinearLayout switchOverlay;
     private TextView switchOverlayText;
     private android.os.Handler switchHandler = new android.os.Handler();
@@ -787,15 +793,19 @@ public class BrowserActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         logoBox.addView(toolbarLogoImg);
 
-        // v2.3: titik hijau "aktif" di sudut kanan-bawah avatar toolbar —
-        // profil yang tampil di browser ini adalah profil aktif.
+        // v2.6: titik hijau "aktif" di sudut kanan-bawah avatar toolbar
+        // DIPERBESAR (dulu 10dp + ring 1dp — terlalu kecil di atas foto
+        // avatar; Wily 4 Des 2026 ~11:29 WIB minta penanda yang jelas) —
+        // kini 14dp + ring 2dp warna TOOLBAR_BG supaya terbaca di atas
+        // foto apa pun. Profil yang tampil di browser ini adalah profil
+        // aktif.
         View dot = new View(this);
         GradientDrawable dotBg = new GradientDrawable();
         dotBg.setShape(GradientDrawable.OVAL);
         dotBg.setColor(GREEN);
-        dotBg.setStroke(dp(1), TOOLBAR_BG);
+        dotBg.setStroke(dp(2), TOOLBAR_BG);
         dot.setBackground(dotBg);
-        FrameLayout.LayoutParams dotLp = new FrameLayout.LayoutParams(dp(10), dp(10));
+        FrameLayout.LayoutParams dotLp = new FrameLayout.LayoutParams(dp(14), dp(14));
         dotLp.gravity = android.view.Gravity.END | android.view.Gravity.BOTTOM;
         dot.setLayoutParams(dotLp);
         logoBox.addView(dot);
@@ -2582,6 +2592,10 @@ public class BrowserActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
         row.setPadding(dp(10), dp(10), dp(10), dp(10));
+        // v2.6: baris profil AKTIF menonjol — border hijau + tint hijau
+        // tipis (Wily 4 Des 2026 ~11:29 WIB: penanda "(aktif)" + titik
+        // kecil saja tidak cukup jelas). Baris lain tetap polos.
+        if (pid == profileId) row.setBackground(activeRowBg());
         row.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 if (pickerDialog != null) pickerDialog.dismiss();
@@ -2608,6 +2622,18 @@ public class BrowserActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         textCol.setLayoutParams(tcLp);
         topRow.addView(textCol);
+        // v2.6: ikon centang di ujung kanan baris AKTIF (bersama "(aktif)"
+        // hijau di nama + latar baris yang menonjol). Baris lain tanpa
+        // centang. ImageView tidak clickable, jadi ketukan tetap ke row.
+        if (pid == profileId) {
+            android.widget.ImageView check = new android.widget.ImageView(this);
+            check.setImageResource(R.drawable.ic_check);
+            check.setColorFilter(GREEN);
+            LinearLayout.LayoutParams ckLp = new LinearLayout.LayoutParams(dp(20), dp(20));
+            ckLp.setMargins(dp(8), 0, 0, 0);
+            check.setLayoutParams(ckLp);
+            topRow.addView(check);
+        }
         row.addView(topRow);
 
         TextView nameView = new TextView(this);
@@ -2666,6 +2692,17 @@ public class BrowserActivity extends Activity {
     private GradientDrawable avatarBoxBg() {
         GradientDrawable d = new GradientDrawable();
         d.setColor(0xFF0F2A1E);
+        d.setStroke(dp(2), GREEN);
+        d.setCornerRadius(0);
+        return d;
+    }
+
+    /** v2.6: latar baris profil AKTIF di dialog Pindah profil — tint
+     *  hijau tipis (~18% alpha, terbaca di BG gelap maupun terang) +
+     *  border hijau 2dp, sudut kotak sesuai tema pixel. */
+    private GradientDrawable activeRowBg() {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(0x2E4ADE80);
         d.setStroke(dp(2), GREEN);
         d.setCornerRadius(0);
         return d;
