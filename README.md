@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Muse_Multi-v2.6-4ADE80?style=for-the-badge&logo=android" alt="Muse Multi v2.6">
+  <img src="https://img.shields.io/badge/Muse_Multi-v2.7-4ADE80?style=for-the-badge&logo=android" alt="Muse Multi v2.7">
   <img src="https://img.shields.io/badge/Android-21%2B-3DDC84?style=for-the-badge&logo=android" alt="Android 21+">
   <img src="https://img.shields.io/badge/Target_SDK-28-2563EB?style=for-the-badge" alt="Target SDK 28">
   <a href="https://github.com/Wilykun/APK_MUSE/actions/workflows/build-apk.yml"><img src="https://github.com/Wilykun/APK_MUSE/actions/workflows/build-apk.yml/badge.svg" alt="Build APK"></a>
@@ -12,13 +12,13 @@
 <p align="center">Bukan aplikasi resmi Meta/Muse.</p>
 
 <p align="center">
-  <a href="https://github.com/Wilykun/APK_MUSE/releases/download/v2.6/Muse-Multi-v2.6-release.apk"><img src="https://img.shields.io/badge/Download-APK_v2.6-4ADE80?style=for-the-badge&logo=android" alt="Download APK v2.6"></a>
+  <a href="https://github.com/Wilykun/APK_MUSE/releases/download/v2.7/Muse-Multi-v2.7-release.apk"><img src="https://img.shields.io/badge/Download-APK_v2.7-4ADE80?style=for-the-badge&logo=android" alt="Download APK v2.7"></a>
   <a href="https://github.com/Wilykun/APK_MUSE/releases/latest"><img src="https://img.shields.io/badge/Releases-Lihat_Terbaru-2563EB?style=for-the-badge&logo=github" alt="Lihat Release Terbaru"></a>
 </p>
 
 <p align="center">
-  <b>Versi terbaru: v2.6</b> • Paket <code>com.wily.musemulti</code> • minSdk 21 • targetSdk 28 • ±360 KB<br>
-  SHA-256: <code>ae2fc3b8db1c11ae3654479947b722acdb5d23074952c847520c193f26fdf10d</code>
+  <b>Versi terbaru: v2.7</b> • Paket <code>com.wily.musemulti</code> • minSdk 21 • targetSdk 28 • ±360 KB<br>
+  SHA-256: <code>829c33b537f39c9f37c4896929daf750dc283ec05e7855b335fcec1ca8027d85</code>
 </p>
 
 ---
@@ -32,7 +32,7 @@
 - **Timer login realtime** — `LOGIN` dan `UPTIME` berdetak tiap detik di kartu profil
 - **Tema Malam / Siang / System** — di halaman awal dan di dalam browser, halaman web ikut gelap
 - **Avatar akun** — otomatis dari muse.ai atau pilih manual dengan ketuk avatar
-- **Token per akun** — Token Gratis dan Token Tambahan dipisah, jumlah K/M/B + % **terpakai** + bar limit (hijau 0–49%, kuning 50–89%, merah 90–100% kena limit); info reset tampil bila ada di halaman, hanya untuk Token Gratis
+- **Token per akun** — Token Gratis dan Token Tambahan dipisah, jumlah K/M/B + % **digunakan** + bar limit (hijau 0–49%, kuning 50–89%, merah 90–100% kena limit); info reset tampil bila ada di halaman, hanya untuk Token Gratis
 - **Statistik realtime** — Profil Login, Sesi Aktif, Total Cookie, Token Muse, Token Gratis (total semua akun), Total Token Tambahan, Login Hari Ini, Terakhir Login, Total Waktu Login — semua rata tengah dengan ikon
 - **Penanda akun aktif** — `(aktif)` + titik hijau di toolbar, baris akun aktif menonjol + centang di dialog pindah profil
 - **Pindah akun cepat** — hanya sesi (cookie) yang dibersihkan, halaman dimuat cepat, ada loading `Beralih ke...`
@@ -44,7 +44,7 @@
 <details>
 <summary><b>Cara install</b></summary>
 
-1. Download APK v2.6 di atas
+1. Download APK v2.7 di atas
 2. Izinkan "Install dari sumber tak dikenal" di HP
 3. Ketuk APK → Install
 4. Update ke versi baru: install langsung menimpa versi lama, **login tidak hilang** (jangan uninstall dulu)
@@ -71,8 +71,8 @@ Ketuk tombol menu (☰) di kanan atas browser → **Pindah Akun** → pilih prof
 <details>
 <summary><b>Token &amp; Statistik</b></summary>
 
-- % token adalah **% terpakai**, dibaca dari indikator pemakaian di halaman yang sedang dimuat — tidak pernah angka palsu, tampil `—` kalau tidak ketemu
-- **Token Gratis**: 100% terpakai berarti kena limit, menunggu reset sesuai tanggal di halaman (baris `Reset:` hanya ada di Token Gratis)
+- % token adalah **% digunakan**, dibaca dari indikator pemakaian di halaman yang sedang dimuat — tidak pernah angka palsu, tampil `—` kalau tidak ketemu
+- **Token Gratis**: 100% digunakan berarti kena limit, menunggu reset sesuai tanggal di halaman (baris `Reset:` hanya ada di Token Gratis)
 - **Token Tambahan**: tidak punya reset
 - Box **Token Gratis** di Statistik = total semua akun login; box **Total Token Tambahan** = total token tambahan semua akun login
 
@@ -101,8 +101,9 @@ Ketuk tombol menu (☰) di kanan atas browser → **Pindah Akun** → pilih prof
 <details>
 <summary><b>Riwayat versi</b></summary>
 
+- **v2.7** — Deteksi token dari halaman Penggunaan (kata 'digunakan'), reset 'diatur ulang pada 11 Des', nilai lama yang salah tertimpa
 - **v2.6** — Header STATISTIK berikon + kotak, penanda akun aktif lebih jelas, LOGIN/UPTIME horizontal realtime
-- **v2.5** — % token = terpakai (bukan tersisa), reset hanya untuk Token Gratis
+- **v2.5** — % token = digunakan (bukan tersisa), reset hanya untuk Token Gratis
 - **v2.4** — Judul STATISTIK rata tengah, bar limit = pemakaian, info reset token
 - **v2.3** — Perbaiki layar hitam/error saat pindah akun, penanda `(aktif)` di toolbar
 - **v2.2** — Token Gratis vs Token Tambahan dipisah, Total Token Tambahan, statistik berikon rata tengah
