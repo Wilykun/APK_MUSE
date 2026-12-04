@@ -65,14 +65,15 @@ public final class ProfileStats {
     }
 
     /**
-     * v2.2: urai hasil TOKEN_JS berbentuk "FC|FP|XC|XP" (Token Gratis:
-     * jumlah+% ; Token Tambahan: jumlah+%) — masing-masing boleh kosong.
-     * Kembalikan long[4] = {freeCount, freePct, extraCount, extraPct};
-     * -1 berarti tidak diketahui. Validasi sama seperti parseTokenResult
-     * (count 0..1 triliun, pct 0..100). Format lama 2 kolom "C|P"
-     * (v2.0–v2.1) tetap diterima dan dibaca sebagai Token Gratis saja
-     * (extra -1). Input null/kosong/rusak -> {-1,-1,-1,-1}. Tidak
-     * pernah throw.
+     * v2.4: urai hasil TOKEN_JS — format baru 6 kolom
+     * "FC|FP|FR|XC|XP|XR" (kolom 2 dan 5 = teks reset, BUKAN angka —
+     * diurai parseTokenReset). Angka: gratis di kolom 0–1, tambahan di
+     * kolom 3–4. Format lama tetap diterima: 4 kolom v2.2
+     * "FC|FP|XC|XP" dan 2 kolom v2.0 "C|P". Kembalikan long[4] =
+     * {freeCount, freePct, extraCount, extraPct}; -1 berarti tidak
+     * diketahui. Input null/kosong/rusak -> {-1,-1,-1,-1}. Validasi
+     * sama seperti parseTokenResult (count 0..1 triliun, pct 0..100).
+     * Tidak pernah throw.
      */
     public static long[] parseTokenResult2(String raw) {
         long[] out = new long[] { UNKNOWN_COUNT, UNKNOWN_PCT,
@@ -81,21 +82,89 @@ public final class ProfileStats {
         String v = AvatarPick.unescapeJsString(raw).trim();
         if (v.isEmpty()) return out;
         String[] parts = v.split("\\|", -1);
-        out[0] = parseTokenPart(parts, 0);
-        out[1] = parseTokenPart(parts, 1);
-        out[2] = parseTokenPart(parts, 2);
-        out[3] = parseTokenPart(parts, 3);
+        out[0] = parseTokenPart(parts, 0, true);
+        out[1] = parseTokenPart(parts, 1, false);
+        if (parts.length >= 6) {
+            // v2.4: kolom 2 = teks reset gratis, kolom 5 = teks reset
+            // tambahan — angka tambahan ada di kolom 3 dan 4.
+            out[2] = parseTokenPart(parts, 3, true);
+            out[3] = parseTokenPart(parts, 4, false);
+        } else {
+            out[2] = parseTokenPart(parts, 2, true);
+            out[3] = parseTokenPart(parts, 3, false);
+        }
         return out;
     }
 
+    /**
+     * v2.4: ambil teks info reset dari hasil TOKEN_JS 6 kolom
+     * "FC|FP|FR|XC|XP|XR" — kolom 2 = reset Token Gratis, kolom 5 =
+     * reset Token Tambahan. Teks dibersihkan: spasi luar dibuang,
+     * karakter '|' (pemisah kolom) dibuang, maks 48 karakter. ""
+     * bila tidak ada / format lama / rusak — pemanggil menampilkan
+     * "Reset: —". Tidak pernah throw, tidak pernah mengarang tanggal.
+     */
+    public static String parseTokenReset(String raw, boolean extra) {
+        if (raw == null) return "";
+        String v = AvatarPick.unescapeJsString(raw).trim();
+        if (v.isEmpty()) return "";
+        String[] parts = v.split("\\|", -1);
+        if (parts.length < 6) return "";
+        String s = parts[extra ? 5 : 2].trim().replace("|", " ").trim();
+        if (s.length() > 48) s = s.substring(0, 48).trim();
+        return s;
+    }
+
+    /**
+     * v2.4: baris "Reset: ..." di bawah bar limit tiap jenis token.
+     * Teks reset apa adanya dari halaman; bila teksnya sendiri sudah
+     * berawalan "Reset" (mis. "Reset 5 Des") tidak ditambah awalan
+     * lagi. "" / null -> "Reset: —" (JANGAN mengarang tanggal reset).
+     */
+    public static String resetLineText(String reset) {
+        if (reset == null) return "Reset: —";
+        String s = reset.trim();
+        if (s.isEmpty()) return "Reset: —";
+        if (s.length() > 48) s = s.substring(0, 48).trim();
+        if (s.toLowerCase(Locale.US).startsWith("reset")) {
+            return s.substring(0, 1).toUpperCase(Locale.US) + s.substring(1);
+        }
+        return "Reset: " + s;
+    }
+
+    /**
+     * v2.4: kategori warna bar limit token — bar = % TERPAKAI (bukan
+     * sisa), sesuai aturan Wily: hijau = pemakaian rendah, merah =
+     * pemakaian 90%+ (kena limit, lalu menunggu reset). usedPct di
+     * luar 0..100 -> -1 (bar kosong, "—").
+     */
+    public static final int BAR_GREEN = 0;
+    public static final int BAR_AMBER = 1;
+    public static final int BAR_RED = 2;
+
+    /** % terpakai dari % tersisa (100 - tersisa); -1 bila tidak diketahui. */
+    public static int usedPct(int remainingPct) {
+        if (remainingPct < 0 || remainingPct > 100) return -1;
+        return 100 - remainingPct;
+    }
+
+    /** Kategori warna bar dari % terpakai: 0–49 hijau, 50–89 kuning,
+     *  90–100 merah; -1 bila % terpakai tidak diketahui. */
+    public static int barCategory(int used) {
+        if (used < 0 || used > 100) return -1;
+        if (used < 50) return BAR_GREEN;
+        if (used < 90) return BAR_AMBER;
+        return BAR_RED;
+    }
+
     /** Satu kolom angka hasil TOKEN_JS: -1 bila kosong / bukan angka /
-     *  di luar rentang (count 0..1 triliun, pct 0..100 — kolom 0 dan 2
-     *  adalah count, kolom 1 dan 3 adalah pct). */
-    private static long parseTokenPart(String[] parts, int idx) {
+     *  di luar rentang (count 0..1 triliun, pct 0..100). isCount=true
+     *  untuk kolom jumlah, false untuk kolom %. */
+    private static long parseTokenPart(String[] parts, int idx, boolean isCount) {
         if (idx >= parts.length) return -1;
         try {
             long n = Long.parseLong(parts[idx].trim());
-            if (idx == 0 || idx == 2) {
+            if (isCount) {
                 if (n >= 0 && n <= 1000000000000L) return n;
             } else {
                 if (n >= 0 && n <= 100) return n;

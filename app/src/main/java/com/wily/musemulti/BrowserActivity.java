@@ -144,11 +144,11 @@ import java.util.Map;
  * "Akun Muse 2" kosong malah login sebagai Muse 1 dan Total Cookie
  * jadi dobel 30); (5) dialog "Pindah profil" ikut tema aplikasi.
  * v2.2 (permintaan Wily, 4 Des 2026 ~07:53 WIB): akun Muse punya DUA
- * jenis token — TOKEN_JS kini mengembalikan "FC|FP|XC|XP" (Token Gratis
- * vs Token Tambahan, dibedakan kata gratis/free vs tambahan/additional/
- * extra/bonus/topup), disimpan per profil per jenis; kartu profil
- * menampilkan dua baris + bar limit; STATISTIK menampilkan TOTAL kedua
- * jenis token semua akun (bukan satu akun).
+ * jenis token — TOKEN_JS kini mengembalikan "FC|FP|FR|XC|XP|XR" (Token Gratis
+ * jumlah+%+teks reset; Token Tambahan jumlah+%+teks reset), dibedakan kata
+ * gratis/free vs tambahan/additional/extra/bonus/topup, disimpan per
+ * profil per jenis; kartu profil menampilkan dua baris + bar limit;
+ * STATISTIK menampilkan TOTAL kedua jenis token semua akun (bukan satu akun).
  */
 public class BrowserActivity extends Activity {
 
@@ -352,8 +352,13 @@ public class BrowserActivity extends Activity {
     // v2.2: TOKEN GRATIS vs TOKEN TAMBAHAN — deteksi DUA indikator dari
     // konteks kata di sekitarnya ("gratis"/"free" -> Token Gratis;
     // "tambahan"/"additional"/"extra"/"bonus"/"topup" -> Token Tambahan).
-    // Mengembalikan "FC|FP|XC|XP" (jumlah+% gratis, jumlah+% tambahan;
-    // masing-masing boleh kosong):
+    // v2.4: + INFO RESET per jenis — di sekitar indikator yang sama
+    // (teks elemen / teks induk 2 tingkat) ikut ditangkap bila ADA
+    // kata reset ("reset", "diperbarui", "berlaku sampai", "until",
+    // "refresh") + potongan tanggal/jarak ("5 Des", "dalam 3 hari",
+    // "until Dec 5"). Mengembalikan "FC|FP|FR|XC|XP|XR" (jumlah+%
+    // gratis, TEKS RESET gratis, jumlah+% tambahan, TEKS RESET
+    // tambahan; masing-masing boleh kosong):
     //  - Progress bar: [role=progressbar]/<progress> dengan
     //    aria-valuenow/max — arah dibaca dari label/teks sekitar
     //    ("tersisa"/"remaining"/"left" = % sisa; "terpakai"/"used" =
@@ -377,8 +382,10 @@ public class BrowserActivity extends Activity {
     //    yang dipakai (per jenis, per count/%).
     //  - % tanpa kata arah dianggap % TERSISA (kecuali ada kata
     //    terpakai/used di teks yang sama -> 100 - %).
-    //  - Bila tidak ada yang ketemu -> "|||": kartu tampil "—" (TIDAK
-    //    PERNAH angka palsu). (Penanda tes Node: TOKEN_JS_BEGIN/END)
+    //  - Bila tidak ada yang ketemu -> "|||||": kartu tampil "—" (TIDAK
+    //    PERNAH angka palsu). Teks reset TIDAK PERNAH dikarang — bila
+    //    halaman tidak menyebut reset, kolomnya kosong dan kartu tampil
+    //    "Reset: —". (Penanda tes Node: TOKEN_JS_BEGIN/END)
     private static final String TOKEN_JS =
             // TOKEN_JS_BEGIN
             "(function(){"
@@ -391,6 +398,13 @@ public class BrowserActivity extends Activity {
             + "var FREEW=['gratis','free','paket gratis'];"
             + "var XW=['tambahan','additional','extra','bonus','topup','top up','top-up','add-on','addon'];"
             + "function kindOf(t){if(hasAny(t,XW))return 'x';if(hasAny(t,FREEW))return 'f';return '';}"
+            + "var RESETW=['reset','resets','diperbarui','berlaku sampai','until','refresh'];"
+            + "function findReset(t){var s=(t||'').replace(/\\s+/g,' ').trim();if(!s)return '';"
+            + "if(!hasAny(low(s),RESETW))return '';"
+            + "var m=/(dalam\\s+\\d+\\s*(hari|jam|menit|day|days|hour|hours))|(reset\\w*\\s*(pada|tanggal|dalam|on|in)?\\s*[^.,;\\n]{0,32})|(berlaku sampai\\s*[^.,;\\n]{0,32})|(sampai\\s+\\d{1,2}\\s+\\w{3,12}(\\s+\\d{2,4})?)|(until\\s*[^.,;\\n]{0,32})|(\\d{1,2}\\s+(jan|feb|mar|apr|mei|jun|jul|agu|sep|okt|nov|des|januari|februari|maret|april|juni|juli|agustus|september|oktober|november|desember|dec|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov)[a-z]*(\\s+\\d{2,4})?)|(\\d{1,2}\\/\\d{1,2}(\\/\\d{2,4})?)/i.exec(s);"
+            + "if(!m)return '';var o=m[0].replace(/\\s+/g,' ').trim();"
+            + "var cut=['token','credit','kuota','tersisa','terpakai','remaining','used'];for(var ci=0;ci<cut.length;ci++){var ix=low(o).indexOf(cut[ci],12);if(ix>=0){o=o.substring(0,ix).trim();break;}}"
+            + "if(o.length>48)o=o.substring(0,48).trim();return o.replace(/\\|/g,' ');}"
             + "function parseNum(raw){"
             + "var s=(raw||'').toLowerCase().replace(/\\s+/g,'');if(!s)return -1;"
             + "var mult=1;"
@@ -418,6 +432,7 @@ public class BrowserActivity extends Activity {
             + "var pv=hasAny(ctx,REM)?Math.round(p):Math.round(100-p);"
             + "if(bk==='f'){if(fp<0)fp=pv;}else{if(xp<0)xp=pv;}}"
             + "var bestCF='',bestPF='',bestCX='',bestPX='';"
+            + "var bestRF='',bestRX='';"
             + "var els=document.querySelectorAll('body *');"
             + "for(var ei=0;ei<els.length;ei++){var el=els[ei];var tag=(el.tagName||'').toLowerCase();"
             + "if(tag==='script'||tag==='style'||tag==='noscript')continue;"
@@ -435,8 +450,11 @@ public class BrowserActivity extends Activity {
             + "if(!k){var pp=el.parentElement;for(var up3=0;up3<2&&pp;up3++){var pt=low(pp.textContent||'').substring(0,200);var kk=kindOf(pt);if(kk){k=kk;break;}pp=pp.parentElement;}}"
             + "if(!k&&hasAny(lt,KEYNUM))k='f';"
             + "if(!k)continue;"
+            + "var rk=findReset(t);"
+            + "if(!rk){var pp3=el.parentElement;var up4=0;while(up4<2&&pp3){var pt3=(pp3.textContent||'').substring(0,200);var lt3=low(pt3);if((k==='f'&&hasAny(lt3,XW))||(k==='x'&&hasAny(lt3,FREEW))){pp3=pp3.parentElement;up4++;continue;}rk=findReset(pt3);if(rk)break;pp3=pp3.parentElement;up4++;}}"
+            + "if(rk){if(k==='f'){if(!bestRF)bestRF=rk;}else{if(!bestRX)bestRX=rk;}}"
             + "var pm=/([\\d.,]+)\\s*(k|m|b|ribu|juta|miliar|milyar)?\\s*(token|credit|credits|kuota|quota)/i.exec(t);"
-            + "var pm2=/(token|credit|credits|kuota|quota)\\w*\\b.{0,20}?([\\d.,]+)\\s*(k|m|b|ribu|juta|miliar|milyar)?(?![\\d.,])(?!\\s*%)/i.exec(t);"
+            + "var pm2=/(token|credit|credits|kuota|quota)\\w*\\b.{0,20}?([\\d.,]+)(?![\\d.,])\\s*(k|m|b|ribu|juta|miliar|milyar)?(?!\\s*(jan|feb|mar|apr|mei|jun|jul|agu|sep|okt|nov|des|januari|februari|maret|april|juni|juli|agustus|september|oktober|november|desember|dec|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov)\\b)(?!\\s*%)/i.exec(t);"
             + "var cand=pm?pm[1]+(pm[2]||''):'';if(!cand&&pm2)cand=pm2[2]+(pm2[3]||'');"
             + "if(cand){var n2=parseNum(cand);if(n2>0){if(k==='f'){if(!bestCF||t.length<bestCF.length){bestCF=t;fc=n2;}}else{if(!bestCX||t.length<bestCX.length){bestCX=t;xc=n2;}}}}"
             + "var pc=/(\\d+(?:[.,]\\d+)?)\\s*%/.exec(t);"
@@ -445,7 +463,7 @@ public class BrowserActivity extends Activity {
             + "var pp2=hasAny(lt,USED)?Math.round(100-pv2):Math.round(pv2);"
             + "if(k==='f'){if(!bestPF||t.length<bestPF.length){bestPF=t;fp=pp2;}}"
             + "else{if(!bestPX||t.length<bestPX.length){bestPX=t;xp=pp2;}}}}}"
-            + "return (fc>=0?String(fc):'')+'|'+(fp>=0?String(fp):'')+'|'+(xc>=0?String(xc):'')+'|'+(xp>=0?String(xp):'');"
+            + "return (fc>=0?String(fc):'')+'|'+(fp>=0?String(fp):'')+'|'+bestRF+'|'+(xc>=0?String(xc):'')+'|'+(xp>=0?String(xp):'')+'|'+bestRX;"
             + "})()";
             // TOKEN_JS_END
     // v2.0: IKON SITUS MUSE — cari <link rel=icon> / apple-touch-icon
@@ -1910,6 +1928,13 @@ public class BrowserActivity extends Activity {
      * v2.2: TOKEN GRATIS vs TOKEN TAMBAHAN — pindai dua indikator
      * pemakaian token di halaman yang SEDANG dimuat (TOKEN_JS:
      * "FC|FP|XC|XP" — progress bar / teks token + % per jenis).
+     * v2.4: TOKEN_JS kini "FC|FP|FR|XC|XP|XR" — kolom FR/XR = teks
+     * info reset per jenis ("Reset 5 Des", "dalam 3 hari"); disimpan
+     * di KEY_TOKEN_RESET / KEY_TOKEN_X_RESET. Reset HANYA ditimpa
+     * bila pindaian ini menemukannya — reset lama dipertahankan bila
+     * halaman ini tidak menyebut reset (indikatornya bisa ada di
+     * halaman/menu lain), dan reset satu jenis tidak menghapus reset
+     * jenis lain. TIDAK PERNAH tanggal karangan.
      * Dijalankan tiap halaman selesai dimuat saat sudah login + sekali
      * lagi 3 detik kemudian (indikator bisa muncul belakangan di SPA),
      * dan tiap kali status berubah jadi login; v2.1: DITAMBAH pindai
@@ -1935,7 +1960,10 @@ public class BrowserActivity extends Activity {
                 tokenFetching = false;
                 if (value == null) return;
                 long[] r = ProfileStats.parseTokenResult2(value);
-                if (r[0] < 0 && r[1] < 0 && r[2] < 0 && r[3] < 0) return;
+                String fr = ProfileStats.parseTokenReset(value, false);
+                String xr = ProfileStats.parseTokenReset(value, true);
+                if (r[0] < 0 && r[1] < 0 && r[2] < 0 && r[3] < 0
+                        && fr.isEmpty() && xr.isEmpty()) return;
                 SharedPreferences.Editor e = prefs(pid).edit();
                 long now = System.currentTimeMillis();
                 // Token Gratis (kolom 0-1): hanya bila jenis ini ketemu.
@@ -1946,6 +1974,9 @@ public class BrowserActivity extends Activity {
                     else e.remove(MainActivity.KEY_TOKEN_PCT);
                     e.putLong(MainActivity.KEY_TOKEN_TIME, now);
                 }
+                // v2.4: INFO RESET gratis — hanya ditimpa bila pindaian
+                // ini menemukannya (lihat javadoc di atas).
+                if (!fr.isEmpty()) e.putString(MainActivity.KEY_TOKEN_RESET, fr);
                 // Token Tambahan (kolom 2-3): hanya bila jenis ini ketemu.
                 if (r[2] >= 0 || r[3] >= 0) {
                     if (r[2] >= 0) e.putLong(MainActivity.KEY_TOKEN_X_COUNT, r[2]);
@@ -1954,6 +1985,8 @@ public class BrowserActivity extends Activity {
                     else e.remove(MainActivity.KEY_TOKEN_X_PCT);
                     e.putLong(MainActivity.KEY_TOKEN_X_TIME, now);
                 }
+                // v2.4: INFO RESET tambahan — sama seperti gratis.
+                if (!xr.isEmpty()) e.putString(MainActivity.KEY_TOKEN_X_RESET, xr);
                 e.apply();
             }
         });

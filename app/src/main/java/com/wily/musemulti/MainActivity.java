@@ -126,6 +126,13 @@ import java.util.Locale;
  * baris token kartu profil; (c) tombol kartu akurat per state —
  * sudah login "BUKA" + play, belum login "LOGIN" + ikon login;
  * (d) background anime lebih kelihatan (scrim 33%/28%, kartu 80%).
+ * v2.4 (permintaan Wily, 4 Des 2026 ~10:40 WIB): (a) judul STATISTIK
+ * rata TENGAH + divider (dulu rata kiri dan terpotong di tepi layar);
+ * (b) bar limit token = % TERPAKAI (bukan sisa): 0–49% hijau, 50–89%
+ * kuning, 90–100% merah (kena limit, lalu menunggu reset); (c) INFO
+ * RESET per jenis token ("Reset: ..." dari halaman, "Reset: —" bila
+ * tidak ada — tanpa tanggal karangan), TOKEN_JS kini
+ * "FC|FP|FR|XC|XP|XR".
  * Bukan aplikasi resmi Meta/Muse. Login manual oleh pengguna,
  * cookie/sesi hanya disimpan lokal di HP ini (SharedPreferences privat).
  */
@@ -192,6 +199,12 @@ public class MainActivity extends Activity {
     public static final String KEY_TOKEN_X_COUNT = "token_extra_count";
     public static final String KEY_TOKEN_X_PCT = "token_extra_pct";
     public static final String KEY_TOKEN_X_TIME = "token_extra_time";
+    // v2.4: INFO RESET TOKEN per profil per jenis — teks apa adanya dari
+    // halaman muse.ai (mis. "Reset 5 Des", "dalam 3 hari", "until Dec 5").
+    // Hanya diisi bila TOKEN_JS menemukannya; TIDAK PERNAH tanggal karangan.
+    // "" / tidak ada -> kartu tampil "Reset: —".
+    public static final String KEY_TOKEN_RESET = "token_free_reset";
+    public static final String KEY_TOKEN_X_RESET = "token_extra_reset";
     // v2.0: URL ikon situs muse.ai yang terakhir berhasil diunduh
     // (disimpan di PREF_SETTINGS, bukan per profil — satu situs, satu
     // ikon). File gambarnya files/muse_icon.png (lihat ProfileAvatar).
@@ -232,6 +245,7 @@ public class MainActivity extends Activity {
     private int TEXT;
     private int MUTED;
     private int RED;
+    private int AMBER;
     private int RED_BORDER;
     private int RED_BG;
     private int PRIMARY_BTN_TEXT;
@@ -710,9 +724,11 @@ public class MainActivity extends Activity {
                 .remove(KEY_TOKEN_COUNT)
                 .remove(KEY_TOKEN_PCT)
                 .remove(KEY_TOKEN_TIME)
+                .remove(KEY_TOKEN_RESET)
                 .remove(KEY_TOKEN_X_COUNT)
                 .remove(KEY_TOKEN_X_PCT)
                 .remove(KEY_TOKEN_X_TIME)
+                .remove(KEY_TOKEN_X_RESET)
                 .remove(KEY_AVATAR_URL)
                 .apply();
         if (!manual) {
@@ -814,14 +830,28 @@ public class MainActivity extends Activity {
         }
         int belumLogin = total - loggedIn;
 
+        // v2.4: judul STATISTIK RATA TENGAH (dulu rata kiri dan terpotong
+        // di tepi layar, bukti screenshot Wily 4 Des 2026 ~10:37 WIB) —
+        // lebar MATCH_PARENT + gravity CENTER seperti isi box-nya, font
+        // pixel yang sama, divider tipis hijau di bawahnya juga di tengah.
         TextView title = new TextView(this);
         title.setText("STATISTIK");
         title.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         title.setTextSize(14);
         title.setTextColor(GREEN);
         title.setLetterSpacing(0.12f);
-        title.setPadding(0, 0, 0, dp(8));
+        title.setGravity(Gravity.CENTER);
+        title.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
         statsContainer.addView(title);
+        View titleDiv = new View(this);
+        titleDiv.setBackgroundColor(GREEN);
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(dp(120), dp(2));
+        divLp.gravity = Gravity.CENTER_HORIZONTAL;
+        divLp.setMargins(0, dp(6), 0, dp(10));
+        titleDiv.setLayoutParams(divLp);
+        statsContainer.addView(titleDiv);
 
         statsContainer.addView(statsGridRow(
                 statCell(R.drawable.ic_user, String.valueOf(loggedIn) + "/" + total, "PROFIL LOGIN", null, 20),
@@ -1058,10 +1088,11 @@ public class MainActivity extends Activity {
 
     /** v2.2: blok DUA BARIS TOKEN di kartu profil, dekat avatar — satu
      *  baris Token Gratis + satu baris Token Tambahan. Tiap baris:
-     *  [ikon koin 16dp] teks + bar limit tipis di bawahnya (track warna
-     *  BORDER, isi GREEN selebar % tersisa 0–100%; bar kosong bila %
-     *  belum terdeteksi). Data per akun, diperbarui tiap rebuild kartu
-     *  (onResume). */
+     *  [ikon koin 16dp] teks + bar limit tipis di bawahnya + baris
+     *  "Reset: ..." di bawah bar. v2.4: bar = % TERPAKAI (100 - %
+     *  tersisa): 0–49% hijau, 50–89% kuning, 90–100% merah (kena
+     *  limit); bar kosong bila % belum terdeteksi. Data per akun,
+     *  diperbarui tiap rebuild kartu (onResume). */
     private LinearLayout tokenRowsBlock(int pid) {
         LinearLayout block = new LinearLayout(this);
         block.setOrientation(LinearLayout.VERTICAL);
@@ -1099,27 +1130,52 @@ public class MainActivity extends Activity {
         line.addView(tv, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         row.addView(line);
-        // Bar limit 0–100%: isi hijau = % tersisa.
+        // v2.4: BAR LIMIT = % TERPAKAI (100 - % tersisa), BUKAN sisa
+        // (aturan Wily: hijau = pemakaian 0%, merah = pemakaian 100%
+        // alias kena limit, lalu menunggu reset). Warna: 0–49% hijau,
+        // 50–89% kuning, 90–100% merah. % belum diketahui -> bar kosong.
         LinearLayout track = new LinearLayout(this);
         track.setOrientation(LinearLayout.HORIZONTAL);
         track.setBackgroundColor(BORDER);
         LinearLayout.LayoutParams trackLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(4));
-        trackLp.setMargins(0, dp(3), 0, dp(6));
+        trackLp.setMargins(0, dp(3), 0, dp(2));
         track.setLayoutParams(trackLp);
-        int pct = pc >= 0 ? pc : 0;
+        int used = ProfileStats.usedPct(pc);
+        int fillColor = GREEN;
+        int cat = ProfileStats.barCategory(used);
+        if (cat == ProfileStats.BAR_AMBER) fillColor = AMBER;
+        else if (cat == ProfileStats.BAR_RED) fillColor = RED;
+        int fillW = used >= 0 ? used : 0;
         View fill = new View(this);
-        fill.setBackgroundColor(GREEN);
+        fill.setBackgroundColor(fillColor);
         fill.setLayoutParams(new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.MATCH_PARENT, pct));
+                0, ViewGroup.LayoutParams.MATCH_PARENT, fillW));
         track.addView(fill);
-        if (pct < 100) {
+        if (fillW < 100) {
             View rest = new View(this);
             rest.setLayoutParams(new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.MATCH_PARENT, 100 - pct));
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 100 - fillW));
             track.addView(rest);
         }
         row.addView(track);
+        // v2.4: INFO RESET di bawah bar — teks apa adanya dari halaman
+        // ("Reset: 5 Des", "Reset: dalam 3 hari"); "Reset: —" bila
+        // halaman tidak menyebut reset (TIDAK PERNAH tanggal karangan).
+        TextView resetTv = new TextView(this);
+        resetTv.setText(ProfileStats.resetLineText(pr.getString(
+                extra ? KEY_TOKEN_X_RESET : KEY_TOKEN_RESET, "")));
+        resetTv.setTypeface(Typeface.MONOSPACE);
+        resetTv.setTextSize(9);
+        resetTv.setTextColor(MUTED);
+        resetTv.setSingleLine(true);
+        resetTv.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams resetLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        resetLp.setMargins(0, dp(1), 0, dp(5));
+        resetTv.setLayoutParams(resetLp);
+        row.addView(resetTv);
         return row;
     }
 
@@ -1506,6 +1562,7 @@ public class MainActivity extends Activity {
             BORDER = 0xFF2A4A3A; GREEN = 0xFF4ADE80; GREEN_DARK = 0xFF16A34A;
             GREEN_DEEP = 0xFF0F2A1E; TEXT = 0xFFEAFFF3; MUTED = 0xFFA9C6B4;
             RED = 0xFFF87171; RED_BORDER = 0xFF7A3A3A; RED_BG = 0xFF3A0F0F;
+            AMBER = 0xFFFBBF24;
             PRIMARY_BTN_TEXT = 0xFF052E16;
         } else {
             BG = 0xFFF2F5F2;
@@ -1517,6 +1574,7 @@ public class MainActivity extends Activity {
             BORDER = 0xFFC8D8CE; GREEN = 0xFF16A34A; GREEN_DARK = 0xFF15803D;
             GREEN_DEEP = 0xFFDCFCE7; TEXT = 0xFF0F1F16; MUTED = 0xFF4B6355;
             RED = 0xFFDC2626; RED_BORDER = 0xFFE5A3A3; RED_BG = 0xFFFEE2E2;
+            AMBER = 0xFFD97706;
             PRIMARY_BTN_TEXT = 0xFFFFFFFF;
         }
     }
