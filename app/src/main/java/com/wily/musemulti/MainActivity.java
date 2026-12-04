@@ -121,7 +121,7 @@ import java.util.Locale;
  * masing jumlah K/M/B + % + bar limit 0–100% di kartu profil;
  * STATISTIK: box Token Gratis kini TOTAL semua akun (dulu satu akun —
  * Wily bilang "salah") + box baru TOTAL TOKEN TAMBAHAN (total semua
- * akun), sub "% tersisa keseluruhan"; (b) STATISTIK rata tengah +
+ * akun), sub "% terpakai keseluruhan"; (b) STATISTIK rata tengah +
  * ikon SVG konteks (VectorDrawable, bukan emoji) di tiap box +
  * baris token kartu profil; (c) tombol kartu akurat per state —
  * sudah login "BUKA" + play, belum login "LOGIN" + ikon login;
@@ -185,8 +185,10 @@ public class MainActivity extends Activity {
     // v2.0: TOKEN GRATIS per profil (dideteksi BrowserActivity dari
     // indikator pemakaian di halaman yang sedang dimuat — BUKAN dari
     // halaman settings, BUKAN scraping isi chat). count = jumlah token
-    // tersisa (-1 = tidak diketahui), pct = persen tersisa 0..100
-    // (-1 = tidak diketahui), time = milidetik saat terdeteksi.
+    // yang tertera di indikator (-1 = tidak diketahui), pct = persen
+    // terpakai 0..100 (-1 = tidak diketahui), time = milidetik saat
+    // terdeteksi. v2.5: pct adalah % TERPAKAI (koreksi Wily: 100% =
+    // kena limit, 0% = belum dipakai).
     // "—" ditampilkan bila keduanya -1 (TIDAK PERNAH angka palsu).
     public static final String KEY_TOKEN_COUNT = "token_free_count";
     public static final String KEY_TOKEN_PCT = "token_free_pct";
@@ -802,10 +804,10 @@ public class MainActivity extends Activity {
      *    lewat updateLoginTimers, tanpa rebuild seksi ini).
      *  - Tugas: "X profil belum login" atau "Semua profil sudah login".
      * v2.0 (tambahan, permintaan Wily 4 Des 2026 ~05:41 + ~05:45 WIB):
-     *  - Token Gratis: jumlah token paket gratis tersisa (format K/M/B)
-     *    + % tersisa, PER AKUN — yang ditampilkan adalah profil yang
-     *    TERAKHIR DIBUKA di antara profil yang punya data deteksi (jadi
-     *    sesudah pindah profil, kartu menampilkan token akun itu).
+     *  - Token Gratis: jumlah token paket gratis yang tertera (format
+     *    K/M/B) + % terpakai, PER AKUN — yang ditampilkan adalah profil
+     *    yang TERAKHIR DIBUKA di antara profil yang punya data deteksi
+     *    (jadi sesudah pindah profil, kartu menampilkan token akun itu).
      *    "—" bila tidak ada data (TIDAK PERNAH angka palsu).
      *  - Login Hari Ini: jumlah kejadian login hari ini (dari riwayat).
      *  - Terakhir Login: waktu login terakhir di semua profil.
@@ -1068,10 +1070,11 @@ public class MainActivity extends Activity {
     }
 
     /** v2.2: teks satu baris token di kartu profil (per akun, per jenis):
-     *  "Token Gratis: 1.5M • 75% tersisa" / "Token Tambahan: 75% tersisa" /
+     *  "Token Gratis: 1.5M • 75% terpakai" / "Token Tambahan: 75% terpakai" /
      *  "Token Gratis: 850K" / "Token Tambahan: —" bila belum terdeteksi.
-     *  TIDAK PERNAH angka palsu — "—" berarti deteksi belum menemukan
-     *  indikatornya. */
+     *  v2.5: % adalah % TERPAKAI (koreksi Wily — 100% = kena limit,
+     *  0% = belum dipakai). TIDAK PERNAH angka palsu — "—" berarti
+     *  deteksi belum menemukan indikatornya. */
     private String tokenKindLineText(int pid, boolean extra) {
         SharedPreferences pr = prefs(pid);
         long c = pr.getLong(extra ? KEY_TOKEN_X_COUNT : KEY_TOKEN_COUNT, -1);
@@ -1080,19 +1083,20 @@ public class MainActivity extends Activity {
         if (c < 0 && pc < 0) return label + ": —";
         if (c >= 0 && pc >= 0) {
             return label + ": " + ProfileStats.formatCompact(c)
-                    + " • " + pc + "% tersisa";
+                    + " • " + pc + "% terpakai";
         }
-        if (pc >= 0) return label + ": " + pc + "% tersisa";
+        if (pc >= 0) return label + ": " + pc + "% terpakai";
         return label + ": " + ProfileStats.formatCompact(c);
     }
 
     /** v2.2: blok DUA BARIS TOKEN di kartu profil, dekat avatar — satu
      *  baris Token Gratis + satu baris Token Tambahan. Tiap baris:
-     *  [ikon koin 16dp] teks + bar limit tipis di bawahnya + baris
-     *  "Reset: ..." di bawah bar. v2.4: bar = % TERPAKAI (100 - %
-     *  tersisa): 0–49% hijau, 50–89% kuning, 90–100% merah (kena
-     *  limit); bar kosong bila % belum terdeteksi. Data per akun,
-     *  diperbarui tiap rebuild kartu (onResume). */
+     *  [ikon koin 16dp] teks + bar limit tipis di bawahnya. v2.5: bar =
+     *  % TERPAKAI langsung: 0–49% hijau, 50–89% kuning, 90–100% merah
+     *  (kena limit); bar kosong bila % belum terdeteksi; terpakai 0%
+     *  tetap kelihatan hijau (segmen minimal). Baris "Reset: ..." HANYA
+     *  di bawah Token Gratis (v2.5: Token Tambahan tidak ada reset).
+     *  Data per akun, diperbarui tiap rebuild kartu (onResume). */
     private LinearLayout tokenRowsBlock(int pid) {
         LinearLayout block = new LinearLayout(this);
         block.setOrientation(LinearLayout.VERTICAL);
@@ -1130,10 +1134,11 @@ public class MainActivity extends Activity {
         line.addView(tv, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         row.addView(line);
-        // v2.4: BAR LIMIT = % TERPAKAI (100 - % tersisa), BUKAN sisa
-        // (aturan Wily: hijau = pemakaian 0%, merah = pemakaian 100%
-        // alias kena limit, lalu menunggu reset). Warna: 0–49% hijau,
-        // 50–89% kuning, 90–100% merah. % belum diketahui -> bar kosong.
+        // v2.5: BAR LIMIT = % TERPAKAI langsung (bukan 100 - %): % dari
+        // halaman memang % pemakaian (Wily: 100% = kena limit, 0% =
+        // belum dipakai). Warna: 0–49% hijau, 50–89% kuning, 90–100%
+        // merah. % belum diketahui -> bar kosong. Terpakai 0% tetap
+        // kelihatan hijau: segmen isi minimal 8dp (bukan 0dp).
         LinearLayout track = new LinearLayout(this);
         track.setOrientation(LinearLayout.HORIZONTAL);
         track.setBackgroundColor(BORDER);
@@ -1141,7 +1146,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(4));
         trackLp.setMargins(0, dp(3), 0, dp(2));
         track.setLayoutParams(trackLp);
-        int used = ProfileStats.usedPct(pc);
+        int used = pc;
         int fillColor = GREEN;
         int cat = ProfileStats.barCategory(used);
         if (cat == ProfileStats.BAR_AMBER) fillColor = AMBER;
@@ -1149,8 +1154,15 @@ public class MainActivity extends Activity {
         int fillW = used >= 0 ? used : 0;
         View fill = new View(this);
         fill.setBackgroundColor(fillColor);
-        fill.setLayoutParams(new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.MATCH_PARENT, fillW));
+        if (used == 0) {
+            // 0% terpakai: isi bar 0dp tidak kelihatan — beri segmen
+            // hijau minimal 8dp supaya "garis hijau" tetap terlihat.
+            fill.setLayoutParams(new LinearLayout.LayoutParams(
+                    dp(8), ViewGroup.LayoutParams.MATCH_PARENT));
+        } else {
+            fill.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, fillW));
+        }
         track.addView(fill);
         if (fillW < 100) {
             View rest = new View(this);
@@ -1159,23 +1171,27 @@ public class MainActivity extends Activity {
             track.addView(rest);
         }
         row.addView(track);
-        // v2.4: INFO RESET di bawah bar — teks apa adanya dari halaman
-        // ("Reset: 5 Des", "Reset: dalam 3 hari"); "Reset: —" bila
-        // halaman tidak menyebut reset (TIDAK PERNAH tanggal karangan).
-        TextView resetTv = new TextView(this);
-        resetTv.setText(ProfileStats.resetLineText(pr.getString(
-                extra ? KEY_TOKEN_X_RESET : KEY_TOKEN_RESET, "")));
-        resetTv.setTypeface(Typeface.MONOSPACE);
-        resetTv.setTextSize(9);
-        resetTv.setTextColor(MUTED);
-        resetTv.setSingleLine(true);
-        resetTv.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams resetLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        resetLp.setMargins(0, dp(1), 0, dp(5));
-        resetTv.setLayoutParams(resetLp);
-        row.addView(resetTv);
+        // v2.5: INFO RESET HANYA untuk Token Gratis (Wily: Token
+        // Tambahan tidak ada reset — barisnya dihapus di bawah
+        // tambahan). Teks apa adanya dari halaman ("Reset: 5 Des",
+        // "Reset: dalam 3 hari"); "Reset: —" bila halaman tidak
+        // menyebut reset (TIDAK PERNAH tanggal karangan).
+        if (!extra) {
+            TextView resetTv = new TextView(this);
+            resetTv.setText(ProfileStats.resetLineText(pr.getString(
+                    KEY_TOKEN_RESET, "")));
+            resetTv.setTypeface(Typeface.MONOSPACE);
+            resetTv.setTextSize(9);
+            resetTv.setTextColor(MUTED);
+            resetTv.setSingleLine(true);
+            resetTv.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams resetLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            resetLp.setMargins(0, dp(1), 0, dp(5));
+            resetTv.setLayoutParams(resetLp);
+            row.addView(resetTv);
+        }
         return row;
     }
 
@@ -1184,7 +1200,7 @@ public class MainActivity extends Activity {
      * SEMUA akun yang login di APK (ProfileStats.sumTokenTotals), BUKAN
      * satu akun (itu yang Wily sebut "salah" di v2.1 — box Token Gratis
      * dulu menampilkan profil yang terakhir dibuka). Tampilan:
-     *  - jumlah + % diketahui: nilai "36M", sub "88% tersisa keseluruhan"
+     *  - jumlah + % diketahui: nilai "36M", sub "88% terpakai keseluruhan"
      *  - hanya jumlah diketahui: nilai "850K", sub noPctSub
      *  - hanya % diketahui: nilai "75%", sub "jumlah —"
      *  - jumlah 0 diketahui: nilai "0", sub noPctSub
@@ -1206,7 +1222,7 @@ public class MainActivity extends Activity {
         long[] t = ProfileStats.sumTokenTotals(counts, pcts);
         if (t[0] > 0 && t[1] >= 0) {
             return statCell(iconRes, ProfileStats.formatCompact(t[0]), label,
-                    t[1] + "% tersisa keseluruhan", 20);
+                    t[1] + "% terpakai keseluruhan", 20);
         }
         if (t[0] > 0) {
             return statCell(iconRes, ProfileStats.formatCompact(t[0]), label,
@@ -1229,7 +1245,7 @@ public class MainActivity extends Activity {
             pcts[i - 1] = p.getInt(KEY_TOKEN_PCT, -1);
         }
         return tokenTotalCell(R.drawable.ic_token, "TOKEN GRATIS",
-                counts, pcts, "sisa paket gratis");
+                counts, pcts, "paket gratis");
     }
 
     /** v2.2: box TOTAL TOKEN TAMBAHAN di STATISTIK — total semua akun. */
@@ -1243,7 +1259,7 @@ public class MainActivity extends Activity {
             pcts[i - 1] = p.getInt(KEY_TOKEN_X_PCT, -1);
         }
         return tokenTotalCell(R.drawable.ic_token_plus, "TOTAL TOKEN TAMBAHAN",
-                counts, pcts, "sisa token tambahan");
+                counts, pcts, "token tambahan");
     }
 
     /**

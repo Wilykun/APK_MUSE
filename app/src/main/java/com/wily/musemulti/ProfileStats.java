@@ -20,10 +20,12 @@ import java.util.Locale;
  *    maks 24 karakter (dipotong).
  *  - Kartu "Token Gratis": jumlah token format ringkas K/M/B
  *    (formatCompact: 850 -> "850", 1500 -> "1.5K", 850000 -> "850K",
- *    1500000 -> "1.5M", 2300000000 -> "2.3B") + % tersisa. Hasil deteksi
+ *    1500000 -> "1.5M", 2300000000 -> "2.3B") + % terpakai. Hasil deteksi
  *    JS (TOKEN_JS di BrowserActivity) berbentuk "COUNT|PCT" dan diurai
  *    parseTokenResult — "-1" berarti tidak diketahui (kartu tampil "—",
- *    BUKAN angka palsu).
+ *    BUKAN angka palsu). KOREKSI v2.5 (Wily, 4 Des 2026 ~11:10 WIB):
+ *    % yang dibaca dari halaman muse.ai adalah % TERPAKAI
+ *    — 100% berarti sudah kena limit, 0% berarti belum dipakai.
  *  - "Terakhir Login" + "Login Hari Ini" dibaca dari riwayat login
  *    (entri "dd MMM yyyy HH:mm", terbaru dulu): parseHistoryTime
  *    mengubah satu entri menjadi milidetik (atau -1 bila tidak bisa
@@ -34,7 +36,7 @@ public final class ProfileStats {
 
     private ProfileStats() {}
 
-    /** Nilai "tidak diketahui" untuk jumlah token / persen tersisa. */
+    /** Nilai "tidak diketahui" untuk jumlah token / persen terpakai. */
     public static final long UNKNOWN_COUNT = -1;
     public static final int UNKNOWN_PCT = -1;
 
@@ -71,7 +73,9 @@ public final class ProfileStats {
      * kolom 3–4. Format lama tetap diterima: 4 kolom v2.2
      * "FC|FP|XC|XP" dan 2 kolom v2.0 "C|P". Kembalikan long[4] =
      * {freeCount, freePct, extraCount, extraPct}; -1 berarti tidak
-     * diketahui. Input null/kosong/rusak -> {-1,-1,-1,-1}. Validasi
+     * diketahui. FP/XP adalah % TERPAKAI (v2.5: % dari halaman
+     * muse.ai memang % pemakaian — 100% = kena limit, 0% = belum
+     * dipakai). Input null/kosong/rusak -> {-1,-1,-1,-1}. Validasi
      * sama seperti parseTokenResult (count 0..1 triliun, pct 0..100).
      * Tidak pernah throw.
      */
@@ -133,20 +137,15 @@ public final class ProfileStats {
     }
 
     /**
-     * v2.4: kategori warna bar limit token — bar = % TERPAKAI (bukan
-     * sisa), sesuai aturan Wily: hijau = pemakaian rendah, merah =
-     * pemakaian 90%+ (kena limit, lalu menunggu reset). usedPct di
-     * luar 0..100 -> -1 (bar kosong, "—").
+     * v2.5: kategori warna bar limit token — bar = % TERPAKAI langsung
+     * (v2.4 menghitungnya dari % yang disimpan sebagai sisa via usedPct
+     * — DIHAPUS v2.5 karena % dari halaman memang sudah % terpakai). Aturan Wily:
+     * hijau = pemakaian rendah, merah = pemakaian 90%+ (kena limit,
+     * lalu menunggu reset). used di luar 0..100 -> -1 (bar kosong, "—").
      */
     public static final int BAR_GREEN = 0;
     public static final int BAR_AMBER = 1;
     public static final int BAR_RED = 2;
-
-    /** % terpakai dari % tersisa (100 - tersisa); -1 bila tidak diketahui. */
-    public static int usedPct(int remainingPct) {
-        if (remainingPct < 0 || remainingPct > 100) return -1;
-        return 100 - remainingPct;
-    }
 
     /** Kategori warna bar dari % terpakai: 0–49 hijau, 50–89 kuning,
      *  90–100 merah; -1 bila % terpakai tidak diketahui. */
@@ -175,39 +174,47 @@ public final class ProfileStats {
 
     /**
      * v2.2: jumlahkan token SEMUA akun untuk box STATISTIK (total Token
-     * Gratis / total Token Tambahan). counts[i] = jumlah tersisa akun
-     * ke-i (-1 = tidak diketahui), pcts[i] = % tersisa (-1 = tidak
-     * diketahui), kedua array sama panjang (akun tanpa data dilewati).
-     * Kembalikan long[2] = {totalCount, overallPct}:
+     * Gratis / total Token Tambahan). counts[i] = jumlah token akun
+     * ke-i yang tertera di indikator (-1 = tidak diketahui), pcts[i]
+     * = % TERPAKAI akun itu (-1 = tidak diketahui), kedua array sama
+     * panjang (akun tanpa data dilewati). Kembalikan long[2] =
+     * {totalCount, overallUsedPct}:
      *  - totalCount = jumlah semua count yang diketahui (0 bila tidak
      *    ada yang diketahui).
-     *  - overallPct = % tersisa KESELURUHAN dari data nyata: tiap akun
-     *    yang count DAN pct-nya diketahui (1..100) punya total implisit
-     *    = count*100/pct; overall = round(100 * totalTersisa /
-     *    totalImplisit). pct 0 (habis) tidak punya total implisit
-     *    hingga — akun itu masuk totalCount tapi tidak ke penyebut.
-     *    -1 bila tidak ada akun yang bisa dihitung persennya.
+     *  - overallUsedPct = % TERPAKAI KESELURUHAN dari data nyata.
+     *    Asumsi (sesuai deteksi v2.0–v2.4): count adalah jumlah yang
+     *    tertera di indikator, jadi tiap akun yang count DAN %-
+     *    terpakainya diketahui (terpakai 0..99) punya total implisit
+     *    = count*100/(100-terpakai) dan jumlah terpakai =
+     *    totalImplisit - count; overall = round(100 * totalTerpakai
+     *    / totalImplisit). Akun yang 100% terpakai TIDAK masuk
+     *    penyebut — totalnya tidak bisa disimpulkan dari count yang
+     *    tertera (seharusnya 0 bila memang habis). -1 bila tidak ada
+     *    akun yang bisa dihitung persennya.
      * Tidak pernah throw, tidak pernah mengarang angka.
      */
     public static long[] sumTokenTotals(long[] counts, int[] pcts) {
         long[] out = new long[] { 0, UNKNOWN_PCT };
         if (counts == null || pcts == null) return out;
         int n = Math.min(counts.length, pcts.length);
-        long totalRemaining = 0;
+        long totalCount = 0;
         double totalImplied = 0;
+        double totalUsed = 0;
         boolean anyPct = false;
         for (int i = 0; i < n; i++) {
             long c = counts[i];
             int p = pcts[i];
-            if (c >= 0) totalRemaining += c;
-            if (c >= 0 && p >= 1 && p <= 100) {
-                totalImplied += (double) c * 100.0 / (double) p;
+            if (c >= 0) totalCount += c;
+            if (c >= 0 && p >= 0 && p < 100) {
+                double implied = (double) c * 100.0 / (double) (100 - p);
+                totalImplied += implied;
+                totalUsed += implied - (double) c;
                 anyPct = true;
             }
         }
-        out[0] = totalRemaining;
+        out[0] = totalCount;
         if (anyPct && totalImplied > 0) {
-            out[1] = Math.round(100.0 * (double) totalRemaining / totalImplied);
+            out[1] = Math.round(100.0 * totalUsed / totalImplied);
             if (out[1] < 0) out[1] = 0;
             if (out[1] > 100) out[1] = 100;
         }

@@ -43,7 +43,7 @@ echo "== 2. aapt2 link (minSdk 21, targetSdk 28) =="
   --java "$BUILD_DIR/gen" \
   --auto-add-overlay \
   --min-sdk-version 21 --target-sdk-version 28 \
-  --version-code 15 --version-name 2.4 \
+  --version-code 16 --version-name 2.5 \
   "$BUILD_DIR/compiled.zip"
 
 echo "== 3. javac (Java 8 target, android.jar API 34) =="
