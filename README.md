@@ -1,77 +1,125 @@
-# Muse Multi
+<p align="center">
+  <img src="https://img.shields.io/badge/Muse_Multi-v2.6-4ADE80?style=for-the-badge&logo=android" alt="Muse Multi v2.6">
+  <img src="https://img.shields.io/badge/Android-21%2B-3DDC84?style=for-the-badge&logo=android" alt="Android 21+">
+  <img src="https://img.shields.io/badge/Target_SDK-28-2563EB?style=for-the-badge" alt="Target SDK 28">
+  <a href="https://github.com/Wilykun/APK_MUSE/actions/workflows/build-apk.yml"><img src="https://github.com/Wilykun/APK_MUSE/actions/workflows/build-apk.yml/badge.svg" alt="Build APK"></a>
+</p>
 
+<h1 align="center">Muse Multi</h1>
 
-> 5 profil Muse, satu APK. Pindah akun tanpa logout-login ulang.
->
-> **Bukan aplikasi resmi Meta/Muse.**
+<p align="center"><b>Profil Muse tanpa batas, satu APK. Pindah akun tanpa logout-login ulang.</b></p>
 
+<p align="center">Bukan aplikasi resmi Meta/Muse.</p>
 
-[![Download APK v2.6](https://img.shields.io/badge/Download-APK_v2.6-4ADE80?style=for-the-badge&logo=android)](https://github.com/Wilykun/APK_MUSE/releases/download/v2.6/Muse-Multi-v2.6-release.apk)
-[![Releases](https://img.shields.io/badge/Releases-Lihat-2563EB?style=for-the-badge)](https://github.com/Wilykun/APK_MUSE/releases)
-[![Build](https://github.com/Wilykun/APK_MUSE/actions/workflows/build-apk.yml/badge.svg)](https://github.com/Wilykun/APK_MUSE/actions)
+<p align="center">
+  <a href="https://github.com/Wilykun/APK_MUSE/releases/download/v2.6/Muse-Multi-v2.6-release.apk"><img src="https://img.shields.io/badge/Download-APK_v2.6-4ADE80?style=for-the-badge&logo=android" alt="Download APK v2.6"></a>
+  <a href="https://github.com/Wilykun/APK_MUSE/releases/latest"><img src="https://img.shields.io/badge/Releases-Lihat_Terbaru-2563EB?style=for-the-badge&logo=github" alt="Lihat Release Terbaru"></a>
+</p>
 
+<p align="center">
+  <b>Versi terbaru: v2.6</b> • Paket <code>com.wily.musemulti</code> • minSdk 21 • targetSdk 28 • ±360 KB<br>
+  SHA-256: <code>ae2fc3b8db1c11ae3654479947b722acdb5d23074952c847520c193f26fdf10d</code>
+</p>
 
-**Versi terbaru: v2.6** • Paket `com.wily.musemulti` • minSdk 21 • targetSdk 28 • ±360 KB
+---
 
+<details>
+<summary><b>Fitur</b></summary>
 
-## Download
+- **Profil tanpa batas** — mulai dari 5 profil, tambah sebanyak yang kamu mau, nama profil bisa diedit, profil bisa dihapus
+- **Cookie tiap profil tersimpan terpisah**, lokal di HP — pindah akun tanpa logout-login ulang
+- **Deteksi login akurat** — dari halaman muse.ai + cookie sesi, bukan tebak-tebakan
+- **Timer login realtime** — `LOGIN` dan `UPTIME` berdetak tiap detik di kartu profil
+- **Tema Malam / Siang / System** — di halaman awal dan di dalam browser, halaman web ikut gelap
+- **Avatar akun** — otomatis dari muse.ai atau pilih manual dengan ketuk avatar
+- **Token per akun** — Token Gratis dan Token Tambahan dipisah, jumlah K/M/B + % **terpakai** + bar limit (hijau 0–49%, kuning 50–89%, merah 90–100% kena limit); info reset tampil bila ada di halaman, hanya untuk Token Gratis
+- **Statistik realtime** — Profil Login, Sesi Aktif, Total Cookie, Token Muse, Token Gratis (total semua akun), Total Token Tambahan, Login Hari Ini, Terakhir Login, Total Waktu Login — semua rata tengah dengan ikon
+- **Penanda akun aktif** — `(aktif)` + titik hijau di toolbar, baris akun aktif menonjol + centang di dialog pindah profil
+- **Pindah akun cepat** — hanya sesi (cookie) yang dibersihkan, halaman dimuat cepat, ada loading `Beralih ke...`
+- **Background anime** + logo Muse asli di header
+- **Back** mengikuti riwayat WebView dulu
 
+</details>
 
-[![Download APK v2.6](https://img.shields.io/badge/Download-APK_v2.6-4ADE80?style=for-the-badge&logo=android)](https://github.com/Wilykun/APK_MUSE/releases/download/v2.6/Muse-Multi-v2.6-release.apk)
+<details>
+<summary><b>Cara install</b></summary>
 
-
-SHA-256: `ae2fc3b8db1c11ae3654479947b722acdb5d23074952c847520c193f26fdf10d`
-
-
-## Fitur
-
-
-- 5 profil: Akun Muse 1–5, tiap profil buka muse.ai di WebView
-- Cookie tiap profil tersimpan terpisah, lokal di HP
-- Tombol ganti profil kecil, bisa digeser, tidak menutupi tombol kirim
-- Mode HP / PC per profil
-- Back mengikuti riwayat WebView dulu
-- Reset cookie per profil
-
-
-## Cara install
-
-
-1. Download APK di atas
+1. Download APK v2.6 di atas
 2. Izinkan "Install dari sumber tak dikenal" di HP
 3. Ketuk APK → Install
+4. Update ke versi baru: install langsung menimpa versi lama, **login tidak hilang** (jangan uninstall dulu)
 
+</details>
 
-[![Install Guide](https://img.shields.io/badge/Cara_Install-Lihat_Atas-4ADE80?style=flat-square)](https://github.com/Wilykun/APK_MUSE/releases/tag/v1.4)
+<details>
+<summary><b>Cara login</b></summary>
 
+1. Buka **Muse Multi** → ketuk **LOGIN** di profil yang belum login (atau **BUKA** kalau sudah login)
+2. Login manual di muse.ai — tanpa password tersimpan
+3. Kembali ke daftar — cookie tersimpan otomatis, timer login mulai berjalan
+4. Ulangi untuk profil lainnya
 
-## Cara login
+</details>
 
+<details>
+<summary><b>Ganti profil</b></summary>
 
-1. Buka **Muse Multi** → ketuk **BUKA** di Akun Muse 1
-2. Login manual di muse.ai
-3. Kembali ke daftar — cookie tersimpan otomatis
-4. Ulangi untuk Akun Muse 2–5
+Ketuk tombol menu (☰) di kanan atas browser → **Pindah Akun** → pilih profil. Aplikasi menyimpan sesi profil aktif, membersihkan sesi WebView, lalu memulihkan sesi profil tujuan. Akun yang sedang dipakai ditandai `(aktif)` + titik hijau.
 
+</details>
 
-## Ganti profil
+<details>
+<summary><b>Token &amp; Statistik</b></summary>
 
+- % token adalah **% terpakai**, dibaca dari indikator pemakaian di halaman yang sedang dimuat — tidak pernah angka palsu, tampil `—` kalau tidak ketemu
+- **Token Gratis**: 100% terpakai berarti kena limit, menunggu reset sesuai tanggal di halaman (baris `Reset:` hanya ada di Token Gratis)
+- **Token Tambahan**: tidak punya reset
+- Box **Token Gratis** di Statistik = total semua akun login; box **Total Token Tambahan** = total token tambahan semua akun login
 
-Ketuk tombol **⇄ AKUN** di kanan atas WebView → pilih profil 1–5. Aplikasi menyimpan cookie profil aktif, membersihkan WebView, lalu memulihkan cookie profil tujuan.
+</details>
 
-
-## Batasan
-
+<details>
+<summary><b>Batasan</b></summary>
 
 - Bukan aplikasi resmi Meta/Muse
 - Tanpa password tersimpan — login selalu manual
 - Cookie hanya lokal di HP, jangan bagikan APK + data aplikasi ke orang lain
+- Penyimpanan WebView (localStorage/cache) dipakai bersama semua profil — yang dipisah per profil hanya cookie + halaman terakhir
+- Deteksi token &amp; avatar bersifat heuristik dari halaman yang dimuat; kalau indikatornya tidak ada di halaman, tampil `—`
 
+</details>
 
+<details>
+<summary><b>Build</b></summary>
 
+- GitHub Actions membangun APK otomatis tiap push ke `main` (debug-signed, kecuali repo secrets signing sudah diisi)
+- Release APK dibangun dan ditandatangani dengan keystore yang sama, jadi update menimpa tanpa uninstall dan login tetap tersimpan
+- Build lokal: `build-manual.sh` (butuh JDK 17 + Android SDK, compileSdk 34, targetSdk 28)
 
+</details>
 
+<details>
+<summary><b>Riwayat versi</b></summary>
 
+- **v2.6** — Header STATISTIK berikon + kotak, penanda akun aktif lebih jelas, LOGIN/UPTIME horizontal realtime
+- **v2.5** — % token = terpakai (bukan tersisa), reset hanya untuk Token Gratis
+- **v2.4** — Judul STATISTIK rata tengah, bar limit = pemakaian, info reset token
+- **v2.3** — Perbaiki layar hitam/error saat pindah akun, penanda `(aktif)` di toolbar
+- **v2.2** — Token Gratis vs Token Tambahan dipisah, Total Token Tambahan, statistik berikon rata tengah
+- **v2.1** — Mode gelap halaman web menetap, token per akun, fix sesi bocor
+- **v2.0** — Logo Muse asli, edit nama profil, kartu Token Gratis
+- **v1.9** — Avatar manual, tema di toolbar browser, seksi STATISTIK
+- **v1.8** — Avatar akun otomatis
+- **v1.7** — Background anime, retry otomatis saat DNS gagal
+- **v1.6** — Perbaiki hapus akun
+- **v1.5** — Profil tanpa batas, timer login, tema, HAPUS AKUN
 
+</details>
 
+---
 
+<p align="center">
+  <b>Owner: Bang Wily</b><br>
+  <a href="https://wa.me/6289688206739"><img src="https://img.shields.io/badge/WhatsApp-Chat_Owner-25D366?style=for-the-badge&logo=whatsapp" alt="WhatsApp Bang Wily"></a>
+  <a href="https://t.me/Wilykun1994"><img src="https://img.shields.io/badge/Telegram-@Wilykun1994-26A5E4?style=for-the-badge&logo=telegram" alt="Telegram Bang Wily"></a>
+</p>
