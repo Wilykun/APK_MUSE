@@ -121,7 +121,7 @@ import java.util.Locale;
  * masing jumlah K/M/B + % + bar limit 0–100% di kartu profil;
  * STATISTIK: box Token Gratis kini TOTAL semua akun (dulu satu akun —
  * Wily bilang "salah") + box baru TOTAL TOKEN TAMBAHAN (total semua
- * akun), sub "% terpakai keseluruhan"; (b) STATISTIK rata tengah +
+ * akun), sub "% digunakan keseluruhan"; (b) STATISTIK rata tengah +
  * ikon SVG konteks (VectorDrawable, bukan emoji) di tiap box +
  * baris token kartu profil; (c) tombol kartu akurat per state —
  * sudah login "BUKA" + play, belum login "LOGIN" + ikon login;
@@ -203,7 +203,7 @@ public class MainActivity extends Activity {
     // indikator pemakaian di halaman yang sedang dimuat — BUKAN dari
     // halaman settings, BUKAN scraping isi chat). count = jumlah token
     // yang tertera di indikator (-1 = tidak diketahui), pct = persen
-    // terpakai 0..100 (-1 = tidak diketahui), time = milidetik saat
+    // digunakan 0..100 (-1 = tidak diketahui), time = milidetik saat
     // terdeteksi. v2.5: pct adalah % TERPAKAI (koreksi Wily: 100% =
     // kena limit, 0% = belum dipakai).
     // "—" ditampilkan bila keduanya -1 (TIDAK PERNAH angka palsu).
@@ -828,7 +828,7 @@ public class MainActivity extends Activity {
      *  - Tugas: "X profil belum login" atau "Semua profil sudah login".
      * v2.0 (tambahan, permintaan Wily 4 Des 2026 ~05:41 + ~05:45 WIB):
      *  - Token Gratis: jumlah token paket gratis yang tertera (format
-     *    K/M/B) + % terpakai, PER AKUN — yang ditampilkan adalah profil
+     *    K/M/B) + % digunakan, PER AKUN — yang ditampilkan adalah profil
      *    yang TERAKHIR DIBUKA di antara profil yang punya data deteksi
      *    (jadi sesudah pindah profil, kartu menampilkan token akun itu).
      *    "—" bila tidak ada data (TIDAK PERNAH angka palsu).
@@ -1122,7 +1122,7 @@ public class MainActivity extends Activity {
     }
 
     /** v2.2: teks satu baris token di kartu profil (per akun, per jenis):
-     *  "Token Gratis: 1.5M • 75% terpakai" / "Token Tambahan: 75% terpakai" /
+     *  "Token Gratis: 1.5M • 75% digunakan" / "Token Tambahan: 75% digunakan" /
      *  "Token Gratis: 850K" / "Token Tambahan: —" bila belum terdeteksi.
      *  v2.5: % adalah % TERPAKAI (koreksi Wily — 100% = kena limit,
      *  0% = belum dipakai). TIDAK PERNAH angka palsu — "—" berarti
@@ -1135,9 +1135,9 @@ public class MainActivity extends Activity {
         if (c < 0 && pc < 0) return label + ": —";
         if (c >= 0 && pc >= 0) {
             return label + ": " + ProfileStats.formatCompact(c)
-                    + " • " + pc + "% terpakai";
+                    + " • " + pc + "% digunakan";
         }
-        if (pc >= 0) return label + ": " + pc + "% terpakai";
+        if (pc >= 0) return label + ": " + pc + "% digunakan";
         return label + ": " + ProfileStats.formatCompact(c);
     }
 
@@ -1145,7 +1145,7 @@ public class MainActivity extends Activity {
      *  baris Token Gratis + satu baris Token Tambahan. Tiap baris:
      *  [ikon koin 16dp] teks + bar limit tipis di bawahnya. v2.5: bar =
      *  % TERPAKAI langsung: 0–49% hijau, 50–89% kuning, 90–100% merah
-     *  (kena limit); bar kosong bila % belum terdeteksi; terpakai 0%
+     *  (kena limit); bar kosong bila % belum terdeteksi; digunakan 0%
      *  tetap kelihatan hijau (segmen minimal). Baris "Reset: ..." HANYA
      *  di bawah Token Gratis (v2.5: Token Tambahan tidak ada reset).
      *  Data per akun, diperbarui tiap rebuild kartu (onResume). */
@@ -1207,7 +1207,7 @@ public class MainActivity extends Activity {
         View fill = new View(this);
         fill.setBackgroundColor(fillColor);
         if (used == 0) {
-            // 0% terpakai: isi bar 0dp tidak kelihatan — beri segmen
+            // 0% digunakan: isi bar 0dp tidak kelihatan — beri segmen
             // hijau minimal 8dp supaya "garis hijau" tetap terlihat.
             fill.setLayoutParams(new LinearLayout.LayoutParams(
                     dp(8), ViewGroup.LayoutParams.MATCH_PARENT));
@@ -1252,7 +1252,7 @@ public class MainActivity extends Activity {
      * SEMUA akun yang login di APK (ProfileStats.sumTokenTotals), BUKAN
      * satu akun (itu yang Wily sebut "salah" di v2.1 — box Token Gratis
      * dulu menampilkan profil yang terakhir dibuka). Tampilan:
-     *  - jumlah + % diketahui: nilai "36M", sub "88% terpakai keseluruhan"
+     *  - jumlah + % diketahui: nilai "36M", sub "88% digunakan keseluruhan"
      *  - hanya jumlah diketahui: nilai "850K", sub noPctSub
      *  - hanya % diketahui: nilai "75%", sub "jumlah —"
      *  - jumlah 0 diketahui: nilai "0", sub noPctSub
@@ -1274,7 +1274,7 @@ public class MainActivity extends Activity {
         long[] t = ProfileStats.sumTokenTotals(counts, pcts);
         if (t[0] > 0 && t[1] >= 0) {
             return statCell(iconRes, ProfileStats.formatCompact(t[0]), label,
-                    t[1] + "% terpakai keseluruhan", 20);
+                    t[1] + "% digunakan keseluruhan", 20);
         }
         if (t[0] > 0) {
             return statCell(iconRes, ProfileStats.formatCompact(t[0]), label,

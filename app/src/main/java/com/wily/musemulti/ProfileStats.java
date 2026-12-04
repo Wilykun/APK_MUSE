@@ -20,7 +20,7 @@ import java.util.Locale;
  *    maks 24 karakter (dipotong).
  *  - Kartu "Token Gratis": jumlah token format ringkas K/M/B
  *    (formatCompact: 850 -> "850", 1500 -> "1.5K", 850000 -> "850K",
- *    1500000 -> "1.5M", 2300000000 -> "2.3B") + % terpakai. Hasil deteksi
+ *    1500000 -> "1.5M", 2300000000 -> "2.3B") + % digunakan. Hasil deteksi
  *    JS (TOKEN_JS di BrowserActivity) berbentuk "COUNT|PCT" dan diurai
  *    parseTokenResult — "-1" berarti tidak diketahui (kartu tampil "—",
  *    BUKAN angka palsu). KOREKSI v2.5 (Wily, 4 Des 2026 ~11:10 WIB):
@@ -36,7 +36,7 @@ public final class ProfileStats {
 
     private ProfileStats() {}
 
-    /** Nilai "tidak diketahui" untuk jumlah token / persen terpakai. */
+    /** Nilai "tidak diketahui" untuk jumlah token / persen digunakan. */
     public static final long UNKNOWN_COUNT = -1;
     public static final int UNKNOWN_PCT = -1;
 
@@ -139,7 +139,7 @@ public final class ProfileStats {
     /**
      * v2.5: kategori warna bar limit token — bar = % TERPAKAI langsung
      * (v2.4 menghitungnya dari % yang disimpan sebagai sisa via usedPct
-     * — DIHAPUS v2.5 karena % dari halaman memang sudah % terpakai). Aturan Wily:
+     * — DIHAPUS v2.5 karena % dari halaman memang sudah % digunakan). Aturan Wily:
      * hijau = pemakaian rendah, merah = pemakaian 90%+ (kena limit,
      * lalu menunggu reset). used di luar 0..100 -> -1 (bar kosong, "—").
      */
@@ -147,8 +147,8 @@ public final class ProfileStats {
     public static final int BAR_AMBER = 1;
     public static final int BAR_RED = 2;
 
-    /** Kategori warna bar dari % terpakai: 0–49 hijau, 50–89 kuning,
-     *  90–100 merah; -1 bila % terpakai tidak diketahui. */
+    /** Kategori warna bar dari % digunakan: 0–49 hijau, 50–89 kuning,
+     *  90–100 merah; -1 bila % digunakan tidak diketahui. */
     public static int barCategory(int used) {
         if (used < 0 || used > 100) return -1;
         if (used < 50) return BAR_GREEN;
@@ -184,10 +184,10 @@ public final class ProfileStats {
      *  - overallUsedPct = % TERPAKAI KESELURUHAN dari data nyata.
      *    Asumsi (sesuai deteksi v2.0–v2.4): count adalah jumlah yang
      *    tertera di indikator, jadi tiap akun yang count DAN %-
-     *    terpakainya diketahui (terpakai 0..99) punya total implisit
-     *    = count*100/(100-terpakai) dan jumlah terpakai =
+     *    digunakannya diketahui (digunakan 0..99) punya total implisit
+     *    = count*100/(100-digunakan) dan jumlah digunakan =
      *    totalImplisit - count; overall = round(100 * totalTerpakai
-     *    / totalImplisit). Akun yang 100% terpakai TIDAK masuk
+     *    / totalImplisit). Akun yang 100% digunakan TIDAK masuk
      *    penyebut — totalnya tidak bisa disimpulkan dari count yang
      *    tertera (seharusnya 0 bila memang habis). -1 bila tidak ada
      *    akun yang bisa dihitung persennya.

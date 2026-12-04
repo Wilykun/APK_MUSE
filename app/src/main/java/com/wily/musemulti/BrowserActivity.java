@@ -354,33 +354,49 @@ public class BrowserActivity extends Activity {
     // "tambahan"/"additional"/"extra"/"bonus"/"topup" -> Token Tambahan).
     // v2.4: + INFO RESET per jenis — di sekitar indikator yang sama
     // (teks elemen / teks induk 2 tingkat) ikut ditangkap bila ADA
-    // kata reset ("reset", "diperbarui", "berlaku sampai", "until",
-    // "refresh") + potongan tanggal/jarak ("5 Des", "dalam 3 hari",
-    // "until Dec 5"). Mengembalikan "FC|FP|FR|XC|XP|XR" (jumlah+%
+    // kata reset ("reset", "diperbarui", "berlaku sampai", "diatur
+    // ulang", "until", "refresh") + potongan tanggal/jarak ("5 Des",
+    // "dalam 3 hari", "11 Des", "until Dec 5"). Mengembalikan "FC|FP|FR|XC|XP|XR" (jumlah+%
     // gratis, TEKS RESET gratis, jumlah+% tambahan, TEKS RESET
     // tambahan; masing-masing boleh kosong):
-    //  - v2.5: % adalah % TERPAKAI (koreksi Wily — 100% = kena limit,
+    //  - v2.5: % adalah % DIGUNAKAN (koreksi Wily — 100% = kena limit,
     //    0% = belum dipakai). Nilai % dari halaman dipakai APA ADANYA,
     //    tanpa dibalik 100 - %; begitu pula nilai progress bar.
+    //  - v2.7 (bukti halaman Penggunaan Wily 4 Des 2026 ~12:34 WIB):
+    //    kata halaman adalah "digunakan" ("0% digunakan", "sisa 31 M
+    //    token", "Batas mingguan diatur ulang pada 11 Des") — % HANYA
+    //    sah bila teks elemen mengandung "digunakan"/"used"; bar
+    //    progress HANYA sah bila label/teksnya sendiri mengandung
+    //    kata itu (bar "remaining" diabaikan — nilainya bisa berarti
+    //    sisa, bukan pemakaian; itulah sumber 100% palsu di v2.6);
+    //    reset + "diatur ulang (pada)"; reset di elemen gabungan
+    //    diatribusikan ke kata jenis SEBELUMNYA yang terdekat
+    //    (kindNearBefore), bukan yang sesudahnya; sufiks nama bulan
+    //    di regex tanggal DIENUMERASI + (?![a-z]) — "[a-z]*" lama
+    //    menelan kata berikutnya bila teks menempel ("11 Des"+"Token"
+    //    -> "11 DesToken", bug ground truth v2.6); nama bulan penuh
+    //    ("Desember", "January") tetap cocok via sufiksnya.
     //  - Progress bar: [role=progressbar]/<progress> dengan
-    //    aria-valuenow/max — nilainya langsung % terpakai; jenis
-    //    dibaca dari label/teks sekitar (FREEW vs XW); teks yang
-    //    memuat KEDUA jenis dilewati (tidak bisa diatribusikan);
-    //    tanpa kata jenis sama sekali -> default GRATIS.
+    //    aria-valuenow/max — nilainya langsung % digunakan; jenis
+    //    dibaca dari label/teksnya sendiri (FREEW vs XW); v2.7: bar
+    //    HANYA dipercaya bila label/teksnya sendiri mengandung kata
+    //    "digunakan"/"used" (bar "remaining" dilewati — nilainya
+    //    bisa berarti sisa); tanpa kata jenis sama sekali -> GRATIS.
     //  - Kata kunci hitungan = token/credit/credits/kuota/quota + angka
-    //    (suffix K/M/B/ribu/juta/miliar); % = angka + "%" bila teks
-    //    mengandung kata hitungan, kata arah, atau berada di dekat
-    //    tombol/menu avatar/profil/akun — atau jenisnya terbaca dari
-    //    teks elemen sendiri. Bila jenis tidak terbaca dari elemen
-    //    sendiri, dicari di teks induk (2 tingkat ke atas) — TAPI
+    //    (suffix K/M/B/ribu/juta/miliar); % = angka + "%" HANYA bila
+    //    teks elemen itu sendiri mengandung kata "digunakan"/"used"
+    //    (v2.7, kata halaman sendiri — % telanjang tanpa kata itu
+    //    DIABAIKAN, itulah sumber 100% palsu di v2.6). Bila jenis
+    //    tidak terbaca dari elemen sendiri, dicari di teks induk
+    //    (2 tingkat ke atas) — TAPI
     //    induk yang memuat KEDUA jenis dilewati (v2.5: itulah sumber
     //    % bocor ke jenis lain); bila tetap tidak ada kata jenis
     //    tapi ada kata hitungan -> dianggap GRATIS (paket gratis
     //    adalah paket bawaan akun).
     //    Elemen harga (Rp/IDR/$ + angka) DILEWATI (bukan token).
     //  - Teks: elemen pendek (<160 karakter) — mis. "Token gratis: 31M
-    //    (100% terpakai)", "Token tambahan: 5M • 60% terpakai", "850K
-    //    credit left". Elemen di dalam wadah chat/pesan (class
+    //    (100% digunakan)", "Token tambahan: 5M • 60% digunakan",
+    //    "850K credit left". Elemen di dalam wadah chat/pesan (class
     //    message/chat/bubble/conversation) DILEWATI supaya teks chat
     //    yang kebetulan menyebut "token" tidak ikut terhitung. Bila
     //    beberapa elemen cocok per jenis, yang teksnya PALING PENDEK
@@ -399,19 +415,20 @@ public class BrowserActivity extends Activity {
             + "function low(s){return (s||'').toLowerCase();}"
             + "function hasAny(t,ws){for(var i=0;i<ws.length;i++){if(t.indexOf(ws[i])>=0)return true;}return false;}"
             + "var CTX=['remaining','left','remains','available','tersedia','balance','free','gratis'];"
-            + "var USED=['terpakai','digunakan','used','usage','consumed','dipakai','pemakaian'];"
+            + "var USED=['digunakan','used','usage','consumed','dipakai','pemakaian'];"
             + "var KEYNUM=['token','credit','credits','kuota','quota'];"
-            + "var KEYANY=['token','credit','credits','kuota','quota','free','gratis','premium','plan','paket','sisa','remaining','used','terpakai','usage','pemakaian'];"
+            + "var KEYANY=['token','credit','credits','kuota','quota','free','gratis','premium','plan','paket','sisa','remaining','used','digunakan','usage','pemakaian'];"
             + "var FREEW=['gratis','free','paket gratis'];"
             + "var XW=['tambahan','additional','extra','bonus','topup','top up','top-up','add-on','addon'];"
             + "function kindOf(t){var fx=hasAny(t,XW),fr=hasAny(t,FREEW);if(fx&&fr)return '';if(fx)return 'x';if(fr)return 'f';return '';}"
             + "function kindNear(t,idx){var df=1e9,dx=1e9,i,j,p,w,d;for(i=0;i<FREEW.length;i++){w=FREEW[i];p=t.indexOf(w);while(p>=0){d=idx<p?p-idx:(idx>p+w.length?idx-(p+w.length):0);if(d<df)df=d;p=t.indexOf(w,p+1);}}for(j=0;j<XW.length;j++){w=XW[j];p=t.indexOf(w);while(p>=0){d=idx<p?p-idx:(idx>p+w.length?idx-(p+w.length):0);if(d<dx)dx=d;p=t.indexOf(w,p+1);}}if(df<dx)return 'f';if(dx<df)return 'x';return '';}"
-            + "var RESETW=['reset','resets','diperbarui','berlaku sampai','until','refresh'];"
+            + "function kindNearBefore(t,idx){var df=1e9,dx=1e9,i,j,p,w,d;for(i=0;i<FREEW.length;i++){w=FREEW[i];p=t.indexOf(w);while(p>=0){if(p+w.length<=idx){d=idx-(p+w.length);if(d<df)df=d;}p=t.indexOf(w,p+1);}}for(j=0;j<XW.length;j++){w=XW[j];p=t.indexOf(w);while(p>=0){if(p+w.length<=idx){d=idx-(p+w.length);if(d<dx)dx=d;}p=t.indexOf(w,p+1);}}if(df<1e9||dx<1e9){if(df<dx)return 'f';if(dx<df)return 'x';return '';}for(i=0;i<FREEW.length;i++){w=FREEW[i];p=t.indexOf(w);while(p>=0){if(p>=idx){d=p-idx;if(d<df)df=d;}p=t.indexOf(w,p+1);}}for(j=0;j<XW.length;j++){w=XW[j];p=t.indexOf(w);while(p>=0){if(p>=idx){d=p-idx;if(d<dx)dx=d;}p=t.indexOf(w,p+1);}}if(df<dx)return 'f';if(dx<df)return 'x';return '';}"
+            + "var RESETW=['reset','resets','diperbarui','berlaku sampai','diatur ulang','ulang pada','until','refresh'];"
             + "function findReset(t){var s=(t||'').replace(/\\s+/g,' ').trim();if(!s)return '';"
             + "if(!hasAny(low(s),RESETW))return '';"
-            + "var m=/(dalam\\s+\\d+\\s*(hari|jam|menit|day|days|hour|hours))|(reset\\w*\\s*(pada|tanggal|dalam|on|in)?\\s*[^.,;\\n]{0,32})|(berlaku sampai\\s*[^.,;\\n]{0,32})|(sampai\\s+\\d{1,2}\\s+\\w{3,12}(\\s+\\d{2,4})?)|(until\\s*[^.,;\\n]{0,32})|(\\d{1,2}\\s+(jan|feb|mar|apr|mei|jun|jul|agu|sep|okt|nov|des|januari|februari|maret|april|juni|juli|agustus|september|oktober|november|desember|dec|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov)[a-z]*(\\s+\\d{2,4})?)|(\\d{1,2}\\/\\d{1,2}(\\/\\d{2,4})?)/i.exec(s);"
+            + "var m=/(dalam\\s+\\d+\\s*(hari|jam|menit|day|days|hour|hours))|(reset\\w*\\s*(pada|tanggal|dalam|on|in)?\\s*[^.,;\\n]{0,32})|(berlaku sampai\\s*[^.,;\\n]{0,32})|(sampai\\s+\\d{1,2}\\s+\\w{3,12}(\\s+\\d{2,4})?)|(until\\s*[^.,;\\n]{0,32})|(\\d{1,2}\\s+(jan|feb|mar|apr|mei|jun|jul|agu|sep|okt|nov|des|januari|februari|maret|april|juni|juli|agustus|september|oktober|november|desember|dec|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov)(uary|uari|ruary|ruari|tember|ember|ober|stus|ch|et|il|e|i|y)?(?![a-z])(\\s+\\d{2,4})?)|(\\d{1,2}\\/\\d{1,2}(\\/\\d{2,4})?)/i.exec(s);"
             + "if(!m)return '';var o=m[0].replace(/\\s+/g,' ').trim();"
-            + "var cut=['token','credit','kuota','terpakai','remaining','used','•','|'];var cix=-1;for(var ci=0;ci<cut.length;ci++){var ix=low(o).indexOf(cut[ci],12);if(ix>=0&&(cix<0||ix<cix))cix=ix;}if(cix>=0)o=o.substring(0,cix).trim();"
+            + "var cut=['token','credit','kuota','digunakan','remaining','used','•','|'];var cix=-1;for(var ci=0;ci<cut.length;ci++){var ix=low(o).indexOf(cut[ci],12);if(ix>=0&&(cix<0||ix<cix))cix=ix;}if(cix>=0)o=o.substring(0,cix).trim();"
             + "if(o.length>48)o=o.substring(0,48).trim();return o.replace(/\\|/g,' ');}"
             + "function parseNum(raw){"
             + "var s=(raw||'').toLowerCase().replace(/\\s+/g,'');if(!s)return -1;"
@@ -434,9 +451,10 @@ public class BrowserActivity extends Activity {
             + "if(isNaN(now)||isNaN(max)||max<=0)continue;"
             + "var p=now/max*100;if(p<0||p>100)continue;"
             + "var ownCtx=low((b.getAttribute('aria-label')||'')+' '+(b.getAttribute('aria-valuetext')||'')+' '+(b.getAttribute('title')||''));"
-            + "var ctx=ownCtx;var par=b.parentElement;if(par)ctx+=' '+low(par.textContent||'').substring(0,200);"
-            + "if(!hasAny(ctx,KEYANY))continue;"
-            + "var bk=kindOf(ownCtx);if(!bk&&par){var pk2=kindOf(low(par.textContent||'').substring(0,200));if(pk2)bk=pk2;}if(!bk&&!hasAny(ctx,XW)&&!hasAny(ctx,FREEW))bk='f';if(!bk)continue;"
+            + "var ownTxt=low(b.textContent||'');"
+            + "if(!hasAny(ownCtx,USED)&&!hasAny(ownTxt,USED))continue;"
+            + "var ctx=ownCtx+' '+ownTxt;var par=b.parentElement;if(par)ctx+=' '+low(par.textContent||'').substring(0,200);"
+            + "var bk=kindOf(ownCtx);if(!bk)bk=kindOf(ownTxt);if(!bk&&par){var pk2=kindOf(low(par.textContent||'').substring(0,200));if(pk2)bk=pk2;}if(!bk&&!hasAny(ctx,XW)&&!hasAny(ctx,FREEW))bk='f';if(!bk)continue;"
             + "var pv=Math.round(p);"
             + "if(bk==='f'){if(fp<0)fp=pv;}else{if(xp<0)xp=pv;}}"
             + "var bestCF='',bestPF='',bestCX='',bestPX='';"
@@ -461,14 +479,14 @@ public class BrowserActivity extends Activity {
             + "if(!k&&!both)continue;"
             + "var rk=findReset(t);"
             + "if(!rk&&!both){var pp3=el.parentElement;var up4=0;while(up4<2&&pp3){var pt3=(pp3.textContent||'').substring(0,200);var lt3=low(pt3);if((k==='f'&&hasAny(lt3,XW))||(k==='x'&&hasAny(lt3,FREEW))){pp3=pp3.parentElement;up4++;continue;}rk=findReset(pt3);if(rk)break;pp3=pp3.parentElement;up4++;}}"
-            + "if(rk){var rkk=both?kindNear(lt,t.indexOf(rk)):k;if(rkk==='f'){if(!bestRF)bestRF=rk;}else if(rkk==='x'){if(!bestRX)bestRX=rk;}}"
+            + "if(rk){var rkk=both?kindNearBefore(lt,t.indexOf(rk)):k;if(rkk==='f'){if(!bestRF)bestRF=rk;}else if(rkk==='x'){if(!bestRX)bestRX=rk;}}"
             + "var pm=/([\\d.,]+)\\s*(k|m|b|ribu|juta|miliar|milyar)?\\s*(token|credit|credits|kuota|quota)/i.exec(t);"
             + "var pm2=/(token|credit|credits|kuota|quota)\\w*\\b.{0,20}?([\\d.,]+)(?![\\d.,])\\s*(k|m|b|ribu|juta|miliar|milyar)?(?!\\s*(jan|feb|mar|apr|mei|jun|jul|agu|sep|okt|nov|des|januari|februari|maret|april|juni|juli|agustus|september|oktober|november|desember|dec|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov)\\b)(?!\\s*%)/i.exec(t);"
             + "var cand=pm?pm[1]+(pm[2]||''):'';var candIdx=pm?pm.index:-1;if(!cand&&pm2){cand=pm2[2]+(pm2[3]||'');candIdx=pm2.index+pm2[0].indexOf(pm2[2]);}"
             + "if(cand){var n2=parseNum(cand);if(n2>0){var ck=both?kindNear(lt,candIdx):k;if(ck==='f'){if(!bestCF||t.length<bestCF.length){bestCF=t;fc=n2;}}else if(ck==='x'){if(!bestCX||t.length<bestCX.length){bestCX=t;xc=n2;}}}}"
             + "var pc=/(\\d+(?:[.,]\\d+)?)\\s*%/.exec(t);"
             + "if(pc){var pv2=parseFloat(pc[1].replace(',','.'));"
-            + "if(!isNaN(pv2)&&pv2>=0&&pv2<=100&&(hasAny(lt,KEYNUM)||hasAny(lt,CTX)||hasAny(lt,USED)||nearAcct||kSelf)){"
+            + "if(!isNaN(pv2)&&pv2>=0&&pv2<=100&&hasAny(lt,USED)){"
             + "var pp2=Math.round(pv2);"
             + "var pk=both?kindNear(lt,pc.index):k;"
             + "if(pk==='f'){if(!bestPF||t.length<bestPF.length){bestPF=t;fp=pp2;}}"
