@@ -173,4 +173,39 @@ public final class FileChooserHelper {
         }
         return false;
     }
+
+    // ---------- Alur izin media v3.0 (mikrofon) ----------
+
+    /**
+     * v3.0 (MIKROFON tidak jalan, bukti HP Wily 5 Des 2026): izin
+     * RECORD_AUDIO/CAMERA kemungkinan DITOLAK Wily saat dialog muncul
+     * di awal browser tanpa penjelasan — lalu semua permintaan mic
+     * ditolak diam-diam. Aturan putusan (logika murni, dites TestV30):
+     *  - shouldShowRequestPermissionRationale == false ADA DUA arti:
+     *    belum pernah ditanya, ATAU ditolak permanen ("jangan tanya
+     *    lagi"). Bedakan dengan flag askedBefore (disimpan sesudah
+     *    permintaan pertama).
+     *  - shouldRequestAgain: boleh minta (lagi) bila belum diberikan
+     *    DAN (belum pernah ditanya ATAU sistem masih mengizinkan
+     *    penjelasan — rationale true).
+     *  - shouldOfferSettings: tawarkan "Buka Pengaturan" HANYA bila
+     *    sudah pernah ditanya, belum diberikan, DAN rationale false
+     *    (= ditolak permanen). Jangan tawarkan ini sebelum pernah
+     *    ditanya, dan jangan minta izin berulang bila sudah permanen.
+     */
+    public static boolean shouldRequestAgain(boolean askedBefore,
+                                             boolean shouldShowRationale,
+                                             boolean granted) {
+        if (granted) return false;
+        if (!askedBefore) return true;
+        return shouldShowRationale;
+    }
+
+    /** True bila izin ini ditolak permanen — satu-satunya jalan adalah
+     *  halaman Pengaturan aplikasi (tombol "Buka Pengaturan"). */
+    public static boolean shouldOfferSettings(boolean askedBefore,
+                                              boolean shouldShowRationale,
+                                              boolean granted) {
+        return askedBefore && !granted && !shouldShowRationale;
+    }
 }

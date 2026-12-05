@@ -329,6 +329,27 @@ public class BrowserActivity extends Activity {
     //    (config night baru harus berlaku di WebView); bila tidak
     //    berubah, palet diterapkan di tempat + tema web ke halaman
     //    yang SEDANG dimuat.
+    //  - v3.0 (PENYELIDIKAN tombol "..." menu aksi pesan, bukti HP
+    //    Wily 5 Des 2026 ~06:15 WIB): "..." di bawah tiap gelembung
+    //    chat tampil melayang terpisah dengan jarak tidak wajar.
+    //    HASIL SELIDIK: BUKAN dari aplikasi. CSS yang diinjeksikan
+    //    di sini HANYA berisi properti `filter` + `background` pada
+    //    `html` / `img,video,canvas,[style*="background-image"]` —
+    //    TIDAK ADA satu pun aturan position/margin/padding/display/
+    //    float/transform/width/height/top/left (yang bisa menggeser
+    //    layout). `filter` hanya memengaruhi lukisan (paint) +
+    //    stacking context, BUKAN geometri layout; `background` juga
+    //    tidak menggeser apa pun. Pengaturan viewport WebView juga
+    //    standar (wide viewport + overview mati, text zoom default
+    //    100, tanpa initial scale) dan semua evaluateJavascript
+    //    lain di aplikasi hanya MEMBACA DOM (TOKEN_JS, ICON_JS,
+    //    AVATAR_JS, RENDER_CHECK_JS, ERROR_CHECK_JS, DARK_STATE_JS)
+    //    — tidak ada yang menulis gaya layout ke elemen halaman.
+    //    Jadi posisi "..." itu DESAIN HALAMAN muse.ai sendiri (baris
+    //    aksi pesan di bawah gelembung di layar HP) — JANGAN di-hack
+    //    dengan CSS/tebakan selektor. Tes penjaga statis v3.0
+    //    (test-v30.py) memastikan CSS injeksi tetap bebas aturan
+    //    layout supaya ini tidak pernah berubah diam-diam.
     //  Bila semua cara gagal di HP Wily, halaman tetap seperti bawaan
     //  situs — tidak crash, tidak ada error. (Penanda untuk tes Node:
     //  DARK_MODE_JS_BEGIN/END, LIGHT_MODE_JS_BEGIN/END,
@@ -410,6 +431,19 @@ public class BrowserActivity extends Activity {
     //    menelan kata berikutnya bila teks menempel ("11 Des"+"Token"
     //    -> "11 DesToken", bug ground truth v2.6); nama bulan penuh
     //    ("Desember", "January") tetap cocok via sufiksnya.
+    //  - v3.0 (BUG B, bukti HP Wily 5 Des 2026 ~06:10 WIB): Token
+    //    Gratis tampil "20B" — angka LIAR dari elemen lain. ATURAN
+    //    TETAP: Token Gratis TIDAK PERNAH punya jumlah — detektor TIDAK
+    //    LAGI mengembalikan jumlah gratis (kolom FC selalu kosong;
+    //    kartu + STATISTIK hanya menampilkan % digunakan). Jumlah
+    //    TAMBAHAN tetap ada ("sisa 31 M token") TAPI kini ada gate
+    //    "sisa": jumlah HANYA sah bila teks elemennya sendiri ATAU
+    //    induknya (2 tingkat) mengandung "sisa"/"remaining"/"left" —
+    //    angka telanjang seperti "20B" (mis. "Batas mingguan 20B
+    //    token") tanpa kata sisa TIDAK PERNAH jadi jumlah token.
+    //  - TOKEN_JS sengaja package-visible (bukan private) supaya
+    //    MainActivity bisa memakai detektor yang SAMA untuk auto-refresh
+    //    token 60 detik di halaman awal (v3.0) — jangan diduplikasi.
     //  - Progress bar: [role=progressbar]/<progress> dengan
     //    aria-valuenow/max — nilainya langsung % digunakan; jenis
     //    dibaca dari label/teksnya sendiri (FREEW vs XW); v2.7: bar
@@ -443,7 +477,10 @@ public class BrowserActivity extends Activity {
     //    PERNAH angka palsu). Teks reset TIDAK PERNAH dikarang — bila
     //    halaman tidak menyebut reset, kolomnya kosong dan kartu tampil
     //    "Reset: —". (Penanda tes Node: TOKEN_JS_BEGIN/END)
-    private static final String TOKEN_JS =
+    //  TOKEN_JS package-visible (bukan private): dipakai MainActivity
+    //  untuk auto-refresh token 60 detik (v3.0) — detektor yang sama,
+    //  jangan diduplikasi.
+    static final String TOKEN_JS =
             // TOKEN_JS_BEGIN
             "(function(){"
             + "function low(s){return (s||'').toLowerCase();}"
@@ -452,6 +489,7 @@ public class BrowserActivity extends Activity {
             + "var USED=['digunakan','used','usage','consumed','dipakai','pemakaian'];"
             + "var KEYNUM=['token','credit','credits','kuota','quota'];"
             + "var KEYANY=['token','credit','credits','kuota','quota','free','gratis','premium','plan','paket','sisa','remaining','used','digunakan','usage','pemakaian'];"
+            + "var SISAW=['sisa','remaining','left'];"
             + "var FREEW=['gratis','free','paket gratis'];"
             + "var XW=['tambahan','additional','extra','bonus','topup','top up','top-up','add-on','addon'];"
             + "function kindOf(t){var fx=hasAny(t,XW),fr=hasAny(t,FREEW);if(fx&&fr)return '';if(fx)return 'x';if(fr)return 'f';return '';}"
@@ -477,7 +515,7 @@ public class BrowserActivity extends Activity {
             + "else s=s.replace(/,/g,'');"
             + "var v=parseFloat(s);if(isNaN(v)||v<=0)return -1;"
             + "var n=Math.round(v*mult);if(n>1000000000000)return -1;return n;}"
-            + "var fc=-1,fp=-1,xc=-1,xp=-1;"
+            + "var fp=-1,xc=-1,xp=-1;"
             + "var bars=document.querySelectorAll('[role=\"progressbar\"],progress');"
             + "for(var bi=0;bi<bars.length;bi++){var b=bars[bi];"
             + "var now=parseFloat(b.getAttribute('aria-valuenow')||b.getAttribute('value')||'');"
@@ -491,7 +529,7 @@ public class BrowserActivity extends Activity {
             + "var bk=kindOf(ownCtx);if(!bk)bk=kindOf(ownTxt);if(!bk&&par){var pk2=kindOf(low(par.textContent||'').substring(0,200));if(pk2)bk=pk2;}if(!bk&&!hasAny(ctx,XW)&&!hasAny(ctx,FREEW))bk='f';if(!bk)continue;"
             + "var pv=Math.round(p);"
             + "if(bk==='f'){if(fp<0)fp=pv;}else{if(xp<0)xp=pv;}}"
-            + "var bestCF='',bestPF='',bestCX='',bestPX='';"
+            + "var bestPF='',bestCX='',bestPX='';"
             + "var bestRF='',bestRX='';"
             + "var els=document.querySelectorAll('body *');"
             + "for(var ei=0;ei<els.length;ei++){var el=els[ei];var tag=(el.tagName||'').toLowerCase();"
@@ -517,7 +555,9 @@ public class BrowserActivity extends Activity {
             + "var pm=/([\\d.,]+)\\s*(k|m|b|ribu|juta|miliar|milyar)?\\s*(token|credit|credits|kuota|quota)/i.exec(t);"
             + "var pm2=/(token|credit|credits|kuota|quota)\\w*\\b.{0,20}?([\\d.,]+)(?![\\d.,])\\s*(k|m|b|ribu|juta|miliar|milyar)?(?!\\s*(jan|feb|mar|apr|mei|jun|jul|agu|sep|okt|nov|des|januari|februari|maret|april|juni|juli|agustus|september|oktober|november|desember|dec|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov)\\b)(?!\\s*%)/i.exec(t);"
             + "var cand=pm?pm[1]+(pm[2]||''):'';var candIdx=pm?pm.index:-1;if(!cand&&pm2){cand=pm2[2]+(pm2[3]||'');candIdx=pm2.index+pm2[0].indexOf(pm2[2]);}"
-            + "if(cand){var n2=parseNum(cand);if(n2>0){var ck=both?kindNear(lt,candIdx):k;if(ck==='f'){if(!bestCF||t.length<bestCF.length){bestCF=t;fc=n2;}}else if(ck==='x'){if(!bestCX||t.length<bestCX.length){bestCX=t;xc=n2;}}}}"
+            + "if(cand){var n2=parseNum(cand);if(n2>0){var ck=both?kindNear(lt,candIdx):k;"
+            + "if(ck==='x'){var hs=hasAny(lt,SISAW);if(!hs){var ppS=el.parentElement;for(var upS=0;upS<2&&ppS;upS++){if(hasAny(low(ppS.textContent||'').substring(0,200),SISAW)){hs=true;break;}ppS=ppS.parentElement;}}"
+            + "if(hs&&(!bestCX||t.length<bestCX.length)){bestCX=t;xc=n2;}}}}"
             + "var pc=/(\\d+(?:[.,]\\d+)?)\\s*%/.exec(t);"
             + "if(pc){var pv2=parseFloat(pc[1].replace(',','.'));"
             + "if(!isNaN(pv2)&&pv2>=0&&pv2<=100&&hasAny(lt,USED)){"
@@ -525,7 +565,7 @@ public class BrowserActivity extends Activity {
             + "var pk=both?kindNear(lt,pc.index):k;"
             + "if(pk==='f'){if(!bestPF||t.length<bestPF.length){bestPF=t;fp=pp2;}}"
             + "else if(pk==='x'){if(!bestPX||t.length<bestPX.length){bestPX=t;xp=pp2;}}}}}"
-            + "return (fc>=0?String(fc):'')+'|'+(fp>=0?String(fp):'')+'|'+bestRF+'|'+(xc>=0?String(xc):'')+'|'+(xp>=0?String(xp):'')+'|'+bestRX;"
+            + "return ''+'|'+(fp>=0?String(fp):'')+'|'+bestRF+'|'+(xc>=0?String(xc):'')+'|'+(xp>=0?String(xp):'')+'|'+bestRX;"
             + "})()";
             // TOKEN_JS_END
     // v2.0: IKON SITUS MUSE — cari <link rel=icon> / apple-touch-icon
@@ -634,6 +674,16 @@ public class BrowserActivity extends Activity {
     // permintaan web (onPermissionRequest) yang ditangguhkan.
     private static final int REQ_MEDIA_PERMISSIONS = 2001;
     private android.webkit.PermissionRequest pendingPermissionRequest;
+    // v3.0 (MIKROFON tidak jalan, bukti HP Wily 5 Des 2026): dialog
+    // izin yang muncul di awal browser TANPA penjelasan kemungkinan
+    // ditolak Wily — lalu semua permintaan mic ditolak diam-diam.
+    //  - KEY_MEDIA_PERM_ASKED (PREF_SETTINGS): true sesudah permintaan
+    //    runtime PERTAMA — membedakan "belum pernah ditanya" dari
+    //    "ditolak permanen" (shouldShowRequestPermissionRationale
+    //    false di kedua keadaan; lihat FileChooserHelper).
+    //  - mediaSettingsDialogShown: dialog "Buka Pengaturan" hanya
+    //    sekali per sesi browser (jangan spam tiap buka browser).
+    private boolean mediaSettingsDialogShown = false;
     // v2.9: POLLING RENDER overlay loading — overlay HANYA turun bila
     // RENDER_CHECK_JS '1' (konten benar-benar ter-render), atau bila
     // batas 10 detik polling habis (fallback), atau watchdog 15 detik
@@ -1820,7 +1870,11 @@ public class BrowserActivity extends Activity {
                         || FileChooserHelper.wantsVideo(accept))
                         && !hasCameraPermission()) {
                     pendingChooserParams = params;
-                    requestMediaPermissions();
+                    // v3.0: JANGAN langsung minta izin tanpa penjelasan
+                    // (itulah yang kemungkinan ditolak Wily) — tampilkan
+                    // dulu penjelasan singkat, baru minta izin; chooser
+                    // tetap ditangguhkan sampai jawabannya datang.
+                    requestMediaPermissionsForAction();
                     return true; // callback pending — dijawab sesudah izin
                 }
                 launchFileChooser(accept, multiple);
@@ -1869,7 +1923,13 @@ public class BrowserActivity extends Activity {
                     }
                 }
                 pendingPermissionRequest = request;
-                requestMediaPermissions();
+                // v3.0: izin belum ada — JANGAN langsung minta tanpa
+                // penjelasan. Tampilkan dulu penjelasan singkat, baru
+                // minta izin; keputusan web DITANGGUHKAN sampai
+                // onRequestPermissionsResult. Bila izin sudah ditolak
+                // permanen, requestMediaPermissionsForAction menjawab
+                // pending sekarang + menawarkan "Buka Pengaturan".
+                requestMediaPermissionsForAction();
             }
         });
     }
@@ -1889,23 +1949,236 @@ public class BrowserActivity extends Activity {
     }
 
     /**
-     * Minta izin runtime CAMERA + RECORD_AUDIO yang belum diberikan.
-     * Dipanggil saat browser dibuka (onCreate) dan saat dipakai
-     * (chooser kamera / panggilan). Dialog sistem hanya muncul sampai
-     * diberikan; bila ditolak, onRequestPermissionsResult memberi toast
-     * yang jelas (jangan crash, jangan diam).
+     * v3.0 (MIKROFON tidak jalan): minta izin runtime CAMERA +
+     * RECORD_AUDIO yang belum diberikan — TAPI JANGAN minta izin yang
+     * sudah ditolak PERMANEN ("jangan tanya lagi"): sistem tidak akan
+     * menampilkan dialognya lagi, dan memintanya berulang tiap buka
+     * browser hanya menghasilkan toast yang sama. Kembalikan true bila
+     * requestPermissions benar-benar dipanggil (jawabannya datang
+     * lewat onRequestPermissionsResult), false bila tidak ada yang
+     * bisa diminta. Dipanggil saat browser dibuka (onCreate, diam-diam)
+     * dan sesudah penjelasan (requestMediaPermissionsForAction).
+     * Flag KEY_MEDIA_PERM_ASKED dicatat sesudah permintaan pertama
+     * supaya "belum pernah ditanya" bisa dibedakan dari "ditolak
+     * permanen" (lihat FileChooserHelper.shouldOfferSettings).
      */
-    private void requestMediaPermissions() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+    private boolean requestMediaPermissions() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false;
         ArrayList<String> missing = new ArrayList<String>();
-        if (!hasCameraPermission()) missing.add(Manifest.permission.CAMERA);
-        if (!hasRecordAudioPermission()) {
+        if (FileChooserHelper.shouldRequestAgain(mediaPermAsked(),
+                shouldShowRequestPermissionRationale(Manifest.permission.CAMERA),
+                hasCameraPermission())) {
+            missing.add(Manifest.permission.CAMERA);
+        }
+        if (FileChooserHelper.shouldRequestAgain(mediaPermAsked(),
+                shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO),
+                hasRecordAudioPermission())) {
             missing.add(Manifest.permission.RECORD_AUDIO);
         }
-        if (missing.isEmpty()) return;
+        if (missing.isEmpty()) return false;
+        markMediaPermAsked();
         try {
             requestPermissions(missing.toArray(new String[0]),
                     REQ_MEDIA_PERMISSIONS);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    /** True bila izin runtime ini sudah pernah diminta (flag v3.0). */
+    private boolean mediaPermAsked() {
+        return getSharedPreferences(MainActivity.PREF_SETTINGS, MODE_PRIVATE)
+                .getBoolean(MainActivity.KEY_MEDIA_PERM_ASKED, false);
+    }
+
+    /** Catat bahwa izin media sudah pernah diminta (sekali saja). */
+    private void markMediaPermAsked() {
+        getSharedPreferences(MainActivity.PREF_SETTINGS, MODE_PRIVATE)
+                .edit().putBoolean(MainActivity.KEY_MEDIA_PERM_ASKED, true).apply();
+    }
+
+    /** True bila izin ini ditolak PERMANEN (pernah ditanya + tidak
+     *  diberikan + sistem tidak lagi menampilkan dialognya). */
+    private boolean isMediaPermanentlyDenied(String perm) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false;
+        return FileChooserHelper.shouldOfferSettings(mediaPermAsked(),
+                shouldShowRequestPermissionRationale(perm),
+                checkSelfPermission(perm)
+                        == PackageManager.PERMISSION_GRANTED);
+    }
+
+    /**
+     * v3.0: minta izin media SAAT DIPAKAI (chooser kamera / panggilan /
+     * tombol mic) — tampilkan DULU penjelasan singkat (dialog), baru
+     * minta izin sistem; keputusan web DITANGGUHKAN sampai
+     * onRequestPermissionsResult. Bila tidak ada lagi yang bisa
+     * diminta (semua yang kurang sudah ditolak permanen), jawab
+     * pending SEKARANG dengan yang sudah diberikan + tawarkan
+     * "Buka Pengaturan" — jangan menggantung callback WebView.
+     * "Izinkan" di dialog -> requestMediaPermissions(); "Nanti" /
+     * tutup dialog -> jawab pending dengan penolakan (panggilan tidak
+     * jalan, tapi aplikasi tetap jalan).
+     */
+    private void requestMediaPermissionsForAction() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            resolvePendingMediaDenied();
+            return;
+        }
+        if (pendingPermissionRequest == null && pendingChooserParams == null) return;
+        // v3.0: hanya izin yang RELEVAN dengan aksi ini yang dihitung
+        // (panggilan suara -> RECORD_AUDIO; panggilan video -> CAMERA;
+        // chooser kamera -> CAMERA). Bila tidak ada satu pun yang masih
+        // bisa diminta (sudah ditolak permanen), jawab pending sekarang.
+        boolean needAudio = false;
+        boolean needCamera = false;
+        if (pendingPermissionRequest != null) {
+            String[] res = pendingPermissionRequest.getResources();
+            if (res != null) {
+                for (int i = 0; i < res.length; i++) {
+                    if ("android.webkit.resource.AUDIO_CAPTURE".equals(res[i])) {
+                        needAudio = true;
+                    } else if ("android.webkit.resource.VIDEO_CAPTURE".equals(res[i])) {
+                        needCamera = true;
+                    }
+                }
+            }
+        }
+        if (pendingChooserParams != null) needCamera = true;
+        boolean anyRequestable = (needAudio && FileChooserHelper.shouldRequestAgain(
+                mediaPermAsked(),
+                shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO),
+                hasRecordAudioPermission()))
+                || (needCamera && FileChooserHelper.shouldRequestAgain(
+                mediaPermAsked(),
+                shouldShowRequestPermissionRationale(Manifest.permission.CAMERA),
+                hasCameraPermission()));
+        if (!anyRequestable) {
+            resolvePendingMediaDenied();
+            showMediaSettingsDialog();
+            return;
+        }
+        try {
+            AlertDialog dlg = new AlertDialog.Builder(this)
+                    .setTitle("Izin Mikrofon & Kamera")
+                    .setMessage("Muse Multi butuh izin Mikrofon untuk "
+                            + "panggilan & pesan suara, dan Kamera untuk "
+                            + "panggilan video & foto. Izinkan supaya "
+                            + "fitur ini bisa dipakai seperti di aplikasi "
+                            + "Muse resmi.")
+                    .setPositiveButton("Izinkan",
+                            new android.content.DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(
+                                        android.content.DialogInterface d, int which) {
+                                    if (!requestMediaPermissions()) {
+                                        resolvePendingMediaDenied();
+                                    }
+                                }
+                            })
+                    .setNegativeButton("Nanti",
+                            new android.content.DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(
+                                        android.content.DialogInterface d, int which) {
+                                    resolvePendingMediaDenied();
+                                }
+                            })
+                    .setOnCancelListener(
+                            new android.content.DialogInterface.OnCancelListener() {
+                                @Override
+                                public void onCancel(android.content.DialogInterface d) {
+                                    resolvePendingMediaDenied();
+                                }
+                            })
+                    .create();
+            dlg.show();
+        } catch (Exception ignored) {
+            if (!requestMediaPermissions()) resolvePendingMediaDenied();
+        }
+    }
+
+    /**
+     * v3.0: jawab pending media SEKARANG dengan yang sudah diberikan
+     * (tanpa menunggu izin baru): permintaan panggilan di-grant
+     * sebisanya / ditolak bila tidak ada yang bisa diberikan; chooser
+     * diluncurkan tanpa kamera (galeri/file tetap jalan). Dipakai bila
+     * pengguna menekan "Nanti", menutup dialog penjelasan, atau izin
+     * sudah ditolak permanen.
+     */
+    private void resolvePendingMediaDenied() {
+        if (pendingPermissionRequest != null) {
+            android.webkit.PermissionRequest req = pendingPermissionRequest;
+            pendingPermissionRequest = null;
+            if (!isFinishing() && !isDestroyed()) {
+                String[] grant = FileChooserHelper.grantedWebResources(
+                        req.getResources(), hasRecordAudioPermission(),
+                        hasCameraPermission());
+                try {
+                    if (grant.length > 0) req.grant(grant);
+                    else req.deny();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        if (pendingChooserParams != null) {
+            WebChromeClient.FileChooserParams params = pendingChooserParams;
+            pendingChooserParams = null;
+            if (isFinishing() || isDestroyed()) {
+                if (fileChooserCallback != null) {
+                    fileChooserCallback.onReceiveValue(null);
+                    fileChooserCallback = null;
+                }
+            } else {
+                String[] accept = params.getAcceptTypes();
+                boolean multiple = params.getMode()
+                        == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE;
+                launchFileChooser(accept, multiple);
+                Toast.makeText(this,
+                        "Izin kamera belum diberikan — pilih dari galeri/file.",
+                        Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    /**
+     * v3.0: dialog "Buka Pengaturan" — hanya bila izin media DITOLAK
+     * PERMANEN (sudah pernah ditanya + "jangan tanya lagi"): dialog
+     * sistem tidak akan muncul lagi, satu-satunya jalan adalah halaman
+     * Pengaturan aplikasi. Ditampilkan MAKSIMAL sekali per sesi
+     * browser (mediaSettingsDialogShown) supaya tidak spam tiap
+     * ketukan mic/panggilan.
+     */
+    private void showMediaSettingsDialog() {
+        if (mediaSettingsDialogShown) return;
+        if (isFinishing() || isDestroyed()) return;
+        mediaSettingsDialogShown = true;
+        try {
+            AlertDialog dlg = new AlertDialog.Builder(this)
+                    .setTitle("Izin Mikrofon Dimatikan")
+                    .setMessage("Izin Mikrofon (dan Kamera) untuk Muse Multi "
+                            + "dimatikan permanen, jadi panggilan & pesan "
+                            + "suara tidak bisa dipakai. Aktifkan lagi di "
+                            + "Pengaturan aplikasi.")
+                    .setPositiveButton("Buka Pengaturan",
+                            new android.content.DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(
+                                        android.content.DialogInterface d, int which) {
+                                    try {
+                                        Intent it = new Intent(
+                                                android.provider.Settings
+                                                        .ACTION_APPLICATION_DETAILS_SETTINGS);
+                                        it.setData(Uri.parse("package:"
+                                                + getPackageName()));
+                                        startActivity(it);
+                                    } catch (Exception ignored) {
+                                    }
+                                }
+                            })
+                    .setNegativeButton("Nanti", null)
+                    .create();
+            dlg.show();
         } catch (Exception ignored) {
         }
     }
@@ -2114,6 +2387,16 @@ public class BrowserActivity extends Activity {
                     "Izin kamera & mikrofon belum diberikan — "
                             + "Kamera dan Panggilan tidak bisa dipakai.",
                     Toast.LENGTH_LONG).show();
+        }
+        // v3.0: sesudah jawaban izin dari aksi pengguna (mic/panggilan/
+        // kamera), bila ada izin yang kini DITOLAK PERMANEN, tawarkan
+        // "Buka Pengaturan" sekali per sesi (dialog sistem tidak akan
+        // muncul lagi untuk izin itu). Bukan dari permintaan onCreate —
+        // di sana toast di atas sudah cukup.
+        if (hadPending
+                && (isMediaPermanentlyDenied(Manifest.permission.RECORD_AUDIO)
+                || isMediaPermanentlyDenied(Manifest.permission.CAMERA))) {
+            showMediaSettingsDialog();
         }
     }
 
@@ -2504,6 +2787,11 @@ public class BrowserActivity extends Activity {
                 SharedPreferences.Editor e = prefs(pid).edit();
                 long now = System.currentTimeMillis();
                 // Token Gratis (kolom 0-1): hanya bila jenis ini ketemu.
+                // v3.0 (BUG B): detektor TIDAK LAGI mengembalikan jumlah
+                // gratis (r[0] selalu -1) — bila pindaian ini menemukan
+                // % gratis, jumlah gratis lama (mis. "20B" liar) DIHAPUS
+                // dari penyimpanan (cabang else di bawah). Kartu tidak
+                // pernah lagi menampilkan jumlah gratis.
                 if (r[0] >= 0 || r[1] >= 0) {
                     if (r[0] >= 0) e.putLong(MainActivity.KEY_TOKEN_COUNT, r[0]);
                     else e.remove(MainActivity.KEY_TOKEN_COUNT);
@@ -2772,7 +3060,11 @@ public class BrowserActivity extends Activity {
             if (sb.length() > 0) sb.append("; ");
             sb.append(v);
         }
-        prefs(id).edit().putString(MainActivity.KEY_COOKIES, sb.toString()).apply();
+        // v3.0 (BUG A): saring sekali lagi lewat dedupeCookieString —
+        // getCookie bisa mengembalikan entri yang sama dua kali (dua
+        // path/domain); string tersimpan tidak boleh punya duplikat.
+        prefs(id).edit().putString(MainActivity.KEY_COOKIES,
+                LoginStatus.dedupeCookieString(sb.toString())).apply();
         cm.flush();
     }
 

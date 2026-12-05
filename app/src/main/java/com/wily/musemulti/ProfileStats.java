@@ -222,6 +222,29 @@ public final class ProfileStats {
     }
 
     /**
+     * v3.0 (BUG B): Token Gratis TIDAK PERNAH menampilkan jumlah — box
+     * STATISTIK "TOKEN GRATIS" hanya menampilkan % keseluruhan.
+     * Tanpa jumlah, % keseluruhan tidak bisa dihitung dari total implisit
+     * (sumTokenTotals butuh count), jadi dipakai RATA-RATA % digunakan
+     * semua akun yang % -nya diketahui (bobot sama tiap akun), dibulatkan.
+     * -1 bila tidak ada satu pun % diketahui ("—"). Tidak pernah throw.
+     */
+    public static int avgUsedPct(int[] pcts) {
+        if (pcts == null) return UNKNOWN_PCT;
+        int sum = 0;
+        int n = 0;
+        for (int i = 0; i < pcts.length; i++) {
+            int p = pcts[i];
+            if (p >= 0 && p <= 100) {
+                sum += p;
+                n++;
+            }
+        }
+        if (n == 0) return UNKNOWN_PCT;
+        return Math.round((float) sum / (float) n);
+    }
+
+    /**
      * Urai hasil TOKEN_JS berbentuk "COUNT|PCT" (keduanya boleh kosong).
      * Kembalikan long[2] = {count, pct}; -1 berarti tidak diketahui.
      * Validasi: count 0..1.000.000.000.000 (1 triliun — di atas itu

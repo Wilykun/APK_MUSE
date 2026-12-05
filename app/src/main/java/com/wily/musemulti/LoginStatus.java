@@ -159,17 +159,54 @@ public final class LoginStatus {
 
     /** Jumlah cookie penanda login di dalam string cookie tersimpan ("a=b; c=d").
      *  v1.5: NAMA dan NILAI harus sama-sama lolos — cookie bernama
-     *  "session"/"auth"/"token" dengan nilai kosong/anonim TIDAK dihitung. */
+     *  "session"/"auth"/"token" dengan nilai kosong/anonim TIDAK dihitung.
+     *  v3.0 (BUG A, bukti HP Wily 5 Des 2026 ~06:17 WIB): akunzxc tampil
+     *  "COOKIE TERSIMPAN (2)" padahal seharusnya 1 — cookie SESI YANG
+     *  SAMA tersimpan dua kali (mis. varian "__Secure-..." + varian polos
+     *  dengan NILAI sesi yang sama, atau domain/path berbeda). Maka yang
+     *  dihitung adalah NILAI sesi yang BERBEDA: dua cookie penanda login
+     *  dengan nilai yang sama persis = SATU sesi = dihitung 1. Nilai
+     *  dibedakan persis (case-sensitive); nilai yang lolos
+     *  isAuthCookieValue selalu token panjang, jadi tabrakan kebetulan
+     *  praktis tidak mungkin. Status login (>0) tidak berubah oleh ini. */
     public static int authCookieCount(String stored) {
         if (stored == null || stored.trim().isEmpty()) return 0;
+        java.util.HashSet<String> seenValues = new java.util.HashSet<String>();
         int n = 0;
         for (String part : stored.split(";")) {
             String t = part.trim();
             int eq = t.indexOf('=');
-            if (eq > 0 && isAuthCookie(t.substring(0, eq).trim())
-                    && isAuthCookieValue(t.substring(eq + 1).trim())) n++;
+            if (eq <= 0) continue;
+            String value = t.substring(eq + 1).trim();
+            if (!isAuthCookie(t.substring(0, eq).trim())
+                    || !isAuthCookieValue(value)) continue;
+            if (seenValues.add(value)) n++;
         }
         return n;
+    }
+
+    /**
+     * v3.0 (BUG A): bersihkan string cookie tersimpan dari entri DUPLIKAT
+     * persis (nama + nilai yang sama muncul dua kali — mis. tersimpan
+     * ganda saat login/ganti akun, atau domain/path berbeda). Entri
+     * pertama dipertahankan, urutan dipertahankan, entri lain tidak
+     * disentuh (nama sama nilai beda, atau nilai sama nama beda, tetap
+     * dipertahankan — yang terakhir itu urusan hitungan authCookieCount,
+     * bukan penyimpanan: kedua varian nama bisa dibutuhkan saat restore).
+     * null/kosong -> "" (bukan null). Tidak pernah throw.
+     */
+    public static String dedupeCookieString(String stored) {
+        if (stored == null || stored.trim().isEmpty()) return "";
+        java.util.HashSet<String> seen = new java.util.HashSet<String>();
+        StringBuilder sb = new StringBuilder();
+        for (String part : stored.split(";")) {
+            String t = part.trim();
+            if (t.isEmpty() || t.indexOf('=') <= 0) continue;
+            if (!seen.add(t)) continue;
+            if (sb.length() > 0) sb.append("; ");
+            sb.append(t);
+        }
+        return sb.toString();
     }
 
     /**
@@ -177,14 +214,17 @@ public final class LoginStatus {
      * cookie anonim situs) — dipakai seksi STATISTIK halaman awal
      * ("Total Cookie"). Berbeda dengan authCookieCount yang hanya
      * menghitung cookie penanda login bernilai token ("Token Muse").
+     * v3.0 (BUG A): entri duplikat persis (nama + nilai sama) dihitung
+     * SATU — string yang sama tersimpan dua kali bukan dua cookie.
      * Keduanya angka nyata dari data lokal, bukan contoh.
      */
     public static int totalCookieCount(String stored) {
         if (stored == null || stored.trim().isEmpty()) return 0;
+        java.util.HashSet<String> seen = new java.util.HashSet<String>();
         int n = 0;
         for (String part : stored.split(";")) {
             String t = part.trim();
-            if (!t.isEmpty() && t.indexOf('=') > 0) n++;
+            if (!t.isEmpty() && t.indexOf('=') > 0 && seen.add(t)) n++;
         }
         return n;
     }

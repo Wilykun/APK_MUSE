@@ -14,6 +14,11 @@
          tidak ada alur kode yang membaca storage langsung. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- v3.0: MODIFY_AUDIO_SETTINGS (izin normal, tanpa dialog) untuk
+         panggilan suara — WebView memakai audio mode komunikasi saat
+         panggilan; tanpa ini suara panggilan bisa tidak keluar/masuk
+         dengan benar di sebagian HP. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 

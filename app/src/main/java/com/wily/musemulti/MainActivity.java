@@ -18,6 +18,10 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.ValueCallback;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
@@ -157,6 +161,23 @@ import java.util.Locale;
  * tanpa timestamp tampil "—". Timer per-detik TETAP jalan untuk box
  * "Total Waktu Login" STATISTIK (updateLoginTimers kini hanya
  * meng-update itu). Tombol LOGIN/BUKA per profil TETAP ADA.
+ * v3.0 (permintaan Wily, 5 Des 2026): (a) AUTO-REFRESH TOKEN + RESET
+ * 60 DETIK di halaman awal — WebView tersembunyi 1x1 INVISIBLE
+ * memindai tiap profil yang login satu per satu dengan TOKEN_JS
+ * yang sama, tanpa buka browser; cookie aktif dipulihkan di finally,
+ * batal saat browser dibuka; hanya nilai token yang ditulis, per
+ * profil (reset 11 Des vs 7 Des tidak tertukar). (b) BUG A: cookie
+ * duplikat — authCookieCount kini menghitung NILAI sesi yang beda
+ * (nilai sama = 1) + migrasi bersihkan duplikat. (c) BUG B: Token
+ * Gratis TIDAK PERNAH jumlah — kartu + STATISTIK hanya % digunakan
+ * (box STATISTIK: rata-rata % semua akun). (d) POLES UI: chip COOKIE
+ * TERSIMPAN berikon cookie + tint hijau + sudut membulat. (e) FOOTER
+ * "Powered by Muse Multi" + versi runtime + Privasi/Ketentuan/DMCA
+ * (dialog teks jujur). (f) "..." menu aksi pesan diselidiki: BUKAN
+ * dari aplikasi (CSS injeksi bebas aturan layout — lihat
+ * BrowserActivity) — tidak di-hack. Izin mikrofon diperbaiki di
+ * BrowserActivity (penjelasan dulu, tangguhkan keputusan web,
+ * "Buka Pengaturan" bila ditolak permanen).
  * Bukan aplikasi resmi Meta/Muse. Login manual oleh pengguna,
  * cookie/sesi hanya disimpan lokal di HP ini (SharedPreferences privat).
  */
@@ -247,6 +268,17 @@ public class MainActivity extends Activity {
     // migrateV21SessionLeak) — cookie profil lain yang tersimpan di
     // profil yang salah + duplikat sesi yang sama di dua profil.
     public static final String KEY_MIGRATED_V21_SESSION_LEAK = "migrated_v21_session_leak";
+    // Sekali jalan di v3.0 (disimpan di PREF_SETTINGS): bersihkan
+    // duplikat persis dari string cookie tersimpan tiap profil
+    // (migrateV30CookieDedup, BUG A) + hapus jumlah Token Gratis yang
+    // tersimpan (migrateV30FreeTokenCount, BUG B — gratis tidak pernah
+    // punya jumlah). Keduanya idempotent.
+    public static final String KEY_MIGRATED_V30_COOKIE_DEDUP = "migrated_v30_cookie_dedup";
+    public static final String KEY_MIGRATED_V30_FREE_TOKEN_COUNT = "migrated_v30_free_token_count";
+    // v3.0 (MIKROFON): true sesudah permintaan izin runtime media
+    // PERTAMA — dipakai BrowserActivity untuk membedakan "belum pernah
+    // ditanya" dari "ditolak permanen" (lihat FileChooserHelper).
+    public static final String KEY_MEDIA_PERM_ASKED = "media_perm_asked";
     // Pengaturan global (bukan per profil): jumlah profil saat ini.
     public static final String PREF_SETTINGS = "muse_multi_settings";
     // v1.5: jumlah profil, default 5 (data lama tetap kebawa). Tiap ketuk
@@ -310,6 +342,33 @@ public class MainActivity extends Activity {
     // onActivityResult tidak membawa id profil).
     private static final int REQ_PICK_AVATAR = 1001;
     private int pendingAvatarProfile = -1;
+    // v3.0: AUTO-REFRESH TOKEN + RESET 60 DETIK di halaman awal —
+    // WebView tersembunyi 1x1 INVISIBLE yang memuat halaman Penggunaan
+    // tiap profil yang login dengan cookie tersimpannya, lalu memakai
+    // TOKEN_JS yang SAMA dengan BrowserActivity. Satu executor
+    // berurutan (Handler + antrean), dibatalkan bila browser dibuka /
+    // activity dijeda, cookie aktif dipulihkan di finally.
+    // Lihat startTokenRefreshCycle / scheduleTokenRefresh.
+    private FrameLayout rootFrame;
+    private WebView refreshWebView;
+    private final Handler refreshHandler = new Handler();
+    private boolean refreshRunning = false;
+    private boolean refreshCancelled = false;
+    private long refreshLastTime = 0;
+    private final java.util.ArrayList<Integer> refreshQueue =
+            new java.util.ArrayList<Integer>();
+    private int refreshSeq = 0;
+    private String refreshSavedCookies = "";
+    private static final long TOKEN_REFRESH_INTERVAL_MS = 60000;
+    private static final long TOKEN_REFRESH_TIMEOUT_MS = 15000;
+    private static final long TOKEN_REFRESH_SCAN_DELAY_MS = 1500;
+    private static final int TOKEN_REFRESH_MAX_SCANS = 2;
+    private int refreshScans = 0;
+    private final Runnable refreshTickRunnable = new Runnable() {
+        @Override public void run() {
+            startTokenRefreshCycle();
+        }
+    };
     // Timer login realtime v1.5: Handler 1 detik untuk box "Total Waktu
     // Login" STATISTIK (updateLoginTimers) — daftar kartu TIDAK di-rebuild
     // supaya tidak kedip dan scroll tidak reset.
@@ -392,6 +451,7 @@ public class MainActivity extends Activity {
         // ScrollView (konten) paling atas. Urutan addView menentukan
         // z-order: yang ditambahkan belakangan tampil di depan.
         FrameLayout frame = new FrameLayout(this);
+        rootFrame = frame; // v3.0: wadah WebView refresh tersembunyi
         ImageView bgView = new ImageView(this);
         bgView.setScaleType(ImageView.ScaleType.CENTER_CROP);
         bgBitmap = loadBackgroundBitmap();
@@ -582,10 +642,16 @@ public class MainActivity extends Activity {
         disclaimer.setTextColor(MUTED);
         root.addView(disclaimer);
 
+        // v3.0: footer aplikasi di PALING BAWAH konten scroll — di bawah
+        // disclaimer, di atas segalanya tidak ada lagi. Lihat buildFooter.
+        buildFooter(root);
+
         migrateLegacyCookieStatus();
         migrateV14LoginStatus();
         migrateV15LoginStatus();
         migrateV21SessionLeak();
+        migrateV30CookieDedup();
+        migrateV30FreeTokenCount();
         buildProfileCards();
     }
 
@@ -780,23 +846,769 @@ public class MainActivity extends Activity {
         refreshHeaderLogo();
         buildProfileCards();
         startLoginTimer();
+        // v3.0: refresh token + reset sekali bila sudah >60 detik sejak
+        // refresh terakhir (atau belum pernah) — lalu tiap 60 detik
+        // selama halaman awal tampil (lihat scheduleTokenRefresh).
+        scheduleTokenRefresh();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
         stopLoginTimer();
+        // v3.0: berhenti refresh saat halaman awal tidak tampil —
+        // siklus yang sedang jalan dibatalkan (cookie aktif tetap
+        // dipulihkan di finally-nya).
+        cancelTokenRefresh();
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
         stopLoginTimer();
+        cancelTokenRefresh();
+        // v3.0: hancurkan WebView refresh tersembunyi (jangan bocor).
+        if (refreshWebView != null) {
+            try {
+                refreshWebView.stopLoading();
+                refreshWebView.destroy();
+            } catch (Exception ignored) {
+            }
+            refreshWebView = null;
+        }
         // v1.7: bebaskan memori background gambar (recreate() saat ganti
         // tema membuat activity baru; bitmap lama harus di-recycle).
         if (bgBitmap != null && !bgBitmap.isRecycled()) {
             bgBitmap.recycle();
             bgBitmap = null;
+        }
+    }
+
+    // v3.0: status siklus refresh (field tambahan, lihat blok refresh
+    // di atas — refreshForeground: true antara onResume dan onPause;
+    // refreshCurrentPid: profil yang sedang dipindai; refreshTriedHome:
+    // halaman beranda sudah dicoba sebagai cadangan untuk profil ini).
+    private boolean refreshForeground = false;
+    private int refreshCurrentPid = -1;
+    private boolean refreshTriedHome = false;
+    private boolean refreshScanScheduled = false;
+
+    /**
+     * v3.0: AUTO-REFRESH TOKEN + RESET 60 DETIK di halaman awal
+     * (permintaan Wily 5 Des 2026 ~06:14 + ~06:23 WIB — token Gratis
+     * + Tambahan DAN tanggal Reset harus realtime per akun, tanpa
+     * buka browser / tanpa login ulang).
+     *
+     * CARA KERJA: selagi halaman awal tampil (foreground) dan tidak
+     * ada BrowserActivity aktif, tiap 60 detik semua profil yang
+     * LOGIN dipindai SATU PER SATU lewat WebView tersembunyi 1x1
+     * INVISIBLE (ensureRefreshWebView) yang memuat halaman profil
+     * itu dengan cookie tersimpannya, lalu menjalankan TOKEN_JS yang
+     * SAMA dengan BrowserActivity (bukan detektor kedua). Bila ada
+     * nilai yang berubah (jumlah/%/reset), kartu + STATISTIK
+     * diperbarui langsung di UI thread.
+     *
+     * ATURAN KEAMANAN (wajib — CookieManager itu singleton proses):
+     *  - SATU executor berurutan: satu siklus, satu antrean, satu
+     *    profil dalam satu waktu; tidak ada dua pemindaian bersamaan.
+     *  - SETIAP langkah async cek flag batal (refreshCancelled) dan
+     *    nomor urutan (refreshSeq): bila pengguna membuka browser di
+     *    tengah refresh, refresh DIBATALKAN segera — tidak ada lagi
+     *    tulis cookie sesudah titik itu.
+     *  - Cookie profil AKTIF (keadaan CookieManager sebelum siklus)
+     *    disimpan dulu (refreshSavedCookies) dan DIPULIHKAN di
+     *    finishTokenRefreshCycle BILA siklus berakhir normal di
+     *    halaman awal; bila dibatalkan karena browser dibuka/dijeda,
+     *    cookie TIDAK disentuh sama sekali — BrowserActivity selalu
+     *    mulai dari clear + restore profil target (v2.1/v2.3), jadi
+     *    tidak ada kontaminasi sesi.
+     *  - Refresh HANYA menulis nilai token (jumlah/%/reset, lihat
+     *    applyTokenScanResult) — TIDAK PERNAH mengubah status login,
+     *    terakhir dibuka, riwayat, atau cookie tersimpan profil mana
+     *    pun. Tiap profil menulis HANYA ke pref-nya sendiri (pid
+     *    ditangkap di callback) — tanggal reset 11 Des vs 7 Des
+     *    TIDAK PERNAH tertukar antar akun.
+     *  - Pemuatan/pindaian gagal atau tidak menemukan nilai = nilai
+     *    LAMA dipertahankan (tidak pernah angka palsu). Pindaian
+     *    memuat halaman terakhir profil dulu; bila halaman itu tidak
+     *    menampilkan indikator token, halaman beranda dicoba sekali
+     *    sebagai cadangan. Timeout per profil 15 detik (watchdog).
+     */
+    private void scheduleTokenRefresh() {
+        refreshForeground = true;
+        refreshHandler.removeCallbacks(refreshTickRunnable);
+        if (refreshLastTime == 0
+                || System.currentTimeMillis() - refreshLastTime
+                        >= TOKEN_REFRESH_INTERVAL_MS) {
+            startTokenRefreshCycle();
+        } else {
+            refreshHandler.postDelayed(refreshTickRunnable,
+                    TOKEN_REFRESH_INTERVAL_MS
+                            - (System.currentTimeMillis() - refreshLastTime));
+        }
+    }
+
+    /** Batalkan refresh (browser dibuka / activity dijeda / destroy).
+     *  Siklus yang sedang jalan melihat flag ini di batas async
+     *  berikutnya dan masuk finishTokenRefreshCycle. */
+    private void cancelTokenRefresh() {
+        refreshForeground = false;
+        refreshCancelled = true;
+        refreshHandler.removeCallbacks(refreshTickRunnable);
+        if (refreshWebView != null) {
+            try {
+                refreshWebView.stopLoading();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void startTokenRefreshCycle() {
+        if (refreshRunning || !refreshForeground) return;
+        ensureRefreshWebView();
+        if (refreshWebView == null) {
+            // WebView tidak bisa dibuat di perangkat ini — jangan crash,
+            // jangan tampilkan angka palsu; coba lagi siklus berikutnya.
+            refreshLastTime = System.currentTimeMillis();
+            if (refreshForeground) {
+                refreshHandler.postDelayed(refreshTickRunnable,
+                        TOKEN_REFRESH_INTERVAL_MS);
+            }
+            return;
+        }
+        refreshQueue.clear();
+        for (int i = 1; i <= getProfileCount(); i++) {
+            SharedPreferences p = prefs(i);
+            String stored = p.getString(KEY_COOKIES, "");
+            boolean confirmed = p.getBoolean(KEY_LOGIN_CONFIRMED, false);
+            if (LoginStatus.isProfileLoggedIn(stored, confirmed)) {
+                refreshQueue.add(i);
+            }
+        }
+        if (refreshQueue.isEmpty()) {
+            refreshLastTime = System.currentTimeMillis();
+            if (refreshForeground) {
+                refreshHandler.postDelayed(refreshTickRunnable,
+                        TOKEN_REFRESH_INTERVAL_MS);
+            }
+            return;
+        }
+        refreshRunning = true;
+        refreshCancelled = false;
+        refreshSavedCookies = snapshotCurrentCookies();
+        processNextRefreshProfile();
+    }
+
+    /**
+     * Akhir siklus (normal / batal / gagal): hentikan pemuatan,
+     * kosongkan antrean, pulihkan cookie aktif BILA siklus berakhir
+     * normal di halaman awal, catat waktu refresh, dan jadwalkan
+     * siklus berikutnya 60 detik lagi (hanya bila masih foreground).
+     * Idempotent — panggilan kedua dari callback basi tidak berbuat
+     * apa-apa.
+     */
+    private void finishTokenRefreshCycle() {
+        if (!refreshRunning) return;
+        refreshRunning = false;
+        refreshQueue.clear();
+        refreshHandler.removeCallbacks(refreshTickRunnable);
+        if (refreshWebView != null) {
+            try {
+                refreshWebView.stopLoading();
+            } catch (Exception ignored) {
+            }
+        }
+        if (refreshForeground && !refreshCancelled) {
+            // Siklus normal di halaman awal: kembalikan keadaan
+            // CookieManager seperti sebelum siklus (finally).
+            final String saved = refreshSavedCookies;
+            clearCookiesOnly(new Runnable() {
+                @Override public void run() {
+                    restoreCookieString(saved, null);
+                }
+            });
+        }
+        // Dibatalkan (browser dibuka / dijeda): JANGAN sentuh cookie —
+        // BrowserActivity mengatur cookienya sendiri mulai dari clear.
+        refreshLastTime = System.currentTimeMillis();
+        if (refreshForeground) {
+            refreshHandler.postDelayed(refreshTickRunnable,
+                    TOKEN_REFRESH_INTERVAL_MS);
+        }
+    }
+
+    private void processNextRefreshProfile() {
+        if (refreshCancelled || refreshQueue.isEmpty()) {
+            finishTokenRefreshCycle();
+            return;
+        }
+        loadRefreshProfile(refreshQueue.remove(0));
+    }
+
+    /** Muat halaman satu profil di WebView tersembunyi: bersihkan
+     *  cookie -> pulihkan cookie profil itu -> muat halaman terakhir
+     *  profil (atau beranda bila belum ada). Tiap langkah cek flag
+     *  batal + nomor urutan; watchdog 15 detik lanjut ke profil
+     *  berikut bila halaman tidak kunjung selesai. */
+    private void loadRefreshProfile(final int pid) {
+        if (refreshWebView == null) {
+            processNextRefreshProfile();
+            return;
+        }
+        final int seq = ++refreshSeq;
+        refreshCurrentPid = pid;
+        refreshScanScheduled = false;
+        refreshTriedHome = false;
+        refreshScans = 0;
+        clearCookiesOnly(new Runnable() {
+            @Override public void run() {
+                if (refreshCancelled || seq != refreshSeq) {
+                    finishTokenRefreshCycle();
+                    return;
+                }
+                restoreProfileCookies(pid, new Runnable() {
+                    @Override public void run() {
+                        if (refreshCancelled || seq != refreshSeq) {
+                            finishTokenRefreshCycle();
+                            return;
+                        }
+                        try {
+                            refreshWebView.loadUrl(refreshTargetUrl(pid));
+                        } catch (Exception e) {
+                            processNextRefreshProfile();
+                            return;
+                        }
+                        final int seq2 = seq;
+                        refreshHandler.postDelayed(new Runnable() {
+                            @Override public void run() {
+                                if (refreshRunning && seq2 == refreshSeq
+                                        && !refreshCancelled) {
+                                    processNextRefreshProfile();
+                                }
+                            }
+                        }, TOKEN_REFRESH_TIMEOUT_MS);
+                    }
+                });
+            }
+        });
+    }
+
+    /** URL yang dimuat untuk refresh profil: halaman terakhir yang
+     *  dibuka profil itu (bila pengguna pernah membuka halaman
+     *  Penggunaan, indikator token + reset ada di halaman itu) —
+     *  beranda bila belum ada. */
+    private String refreshTargetUrl(int pid) {
+        String last = prefs(pid).getString(KEY_LAST_URL, "");
+        if (last != null && !last.trim().isEmpty()) return last.trim();
+        return HOME_URL;
+    }
+
+    /** Jalankan TOKEN_JS di WebView tersembunyi untuk profil ini.
+     *  Hasil kosong -> pindai ulang sekali sesudah 3 detik (SPA
+     *  mungkin masih render); masih kosong -> coba halaman beranda
+     *  sekali sebagai cadangan; masih kosong -> lanjut profil
+     *  berikut (nilai lama dipertahankan). */
+    private void runRefreshScan(final int pid, final int seq) {
+        if (refreshWebView == null) {
+            processNextRefreshProfile();
+            return;
+        }
+        try {
+            refreshWebView.evaluateJavascript(BrowserActivity.TOKEN_JS,
+                    new ValueCallback<String>() {
+                        @Override public void onReceiveValue(String value) {
+                            if (!refreshRunning || refreshCancelled
+                                    || seq != refreshSeq
+                                    || pid != refreshCurrentPid) {
+                                finishTokenRefreshCycle();
+                                return;
+                            }
+                            if (!isTokenScanEmpty(value)) {
+                                boolean changed =
+                                        applyTokenScanResult(pid, value);
+                                if (changed) buildProfileCards();
+                                processNextRefreshProfile();
+                                return;
+                            }
+                            refreshScans++;
+                            if (refreshScans < TOKEN_REFRESH_MAX_SCANS) {
+                                final int seq2 = seq;
+                                refreshHandler.postDelayed(new Runnable() {
+                                    @Override public void run() {
+                                        if (refreshRunning && !refreshCancelled
+                                                && seq2 == refreshSeq
+                                                && pid == refreshCurrentPid) {
+                                            runRefreshScan(pid, seq2);
+                                        }
+                                    }
+                                }, 3000);
+                                return;
+                            }
+                            if (!refreshTriedHome
+                                    && !HOME_URL.equals(refreshTargetUrl(pid))) {
+                                refreshTriedHome = true;
+                                refreshScans = 0;
+                                refreshScanScheduled = false;
+                                try {
+                                    refreshWebView.loadUrl(HOME_URL);
+                                } catch (Exception e) {
+                                    processNextRefreshProfile();
+                                    return;
+                                }
+                                final int seq3 = seq;
+                                refreshHandler.postDelayed(new Runnable() {
+                                    @Override public void run() {
+                                        if (refreshRunning && seq3 == refreshSeq
+                                                && !refreshCancelled) {
+                                            processNextRefreshProfile();
+                                        }
+                                    }
+                                }, TOKEN_REFRESH_TIMEOUT_MS);
+                                return;
+                            }
+                            processNextRefreshProfile();
+                        }
+                    });
+        } catch (Exception e) {
+            processNextRefreshProfile();
+        }
+    }
+
+    /** True bila pindaian TOKEN_JS tidak menemukan satu pun nilai
+     *  (semua kolom kosong) — nilai lama harus dipertahankan. */
+    private boolean isTokenScanEmpty(String value) {
+        if (value == null) return true;
+        long[] r = ProfileStats.parseTokenResult2(value);
+        if (r[1] >= 0 || r[2] >= 0 || r[3] >= 0) return false;
+        String fr = ProfileStats.parseTokenReset(value, false);
+        String xr = ProfileStats.parseTokenReset(value, true);
+        return fr.isEmpty() && xr.isEmpty();
+    }
+
+    /**
+     * Tulis hasil pindaian TOKEN_JS ke pref SATU profil (pid) — aturan
+     * tulis SAMA PERSIS dengan BrowserActivity.fetchTokenUsage:
+     *  - HANYA nilai token (jumlah/%/reset) — tidak pernah status
+     *    login, terakhir dibuka, riwayat, atau cookie.
+     *  - Jenis yang tidak ketemu tidak menghapus data jenis itu.
+     *  - Di dalam satu jenis, nilai yang hilang menghapus pasangan
+     *    lamanya (supaya tidak tampil angka basi).
+     *  - v3.0 (BUG B): jumlah Token Gratis TIDAK PERNAH ditulis —
+     *    bila pindaian menemukan % gratis, jumlah gratis lama (mis.
+     *    "20B" liar) DIHAPUS dari penyimpanan.
+     *  - Reset (gratis + tambahan) hanya ditimpa bila pindaian ini
+     *    menemukannya — tanggal reset tiap akun ditulis ke pref akun
+     *    itu sendiri, tidak pernah tertukar (tambahan kelima v3.0).
+     *  Kembalikan true bila ada nilai yang BENAR-BENAR berubah
+     *  (kartu perlu di-rebuild).
+     */
+    private boolean applyTokenScanResult(int pid, String value) {
+        if (value == null) return false;
+        long[] r = ProfileStats.parseTokenResult2(value);
+        String fr = ProfileStats.parseTokenReset(value, false);
+        String xr = ProfileStats.parseTokenReset(value, true);
+        if (r[0] < 0 && r[1] < 0 && r[2] < 0 && r[3] < 0
+                && fr.isEmpty() && xr.isEmpty()) return false;
+        SharedPreferences p = prefs(pid);
+        SharedPreferences.Editor e = p.edit();
+        long now = System.currentTimeMillis();
+        boolean changed = false;
+        // Token Gratis: % + reset (jumlah TIDAK PERNAH ditulis).
+        if (r[1] >= 0) {
+            if (p.getInt(KEY_TOKEN_PCT, -1) != (int) r[1]) changed = true;
+            e.putInt(KEY_TOKEN_PCT, (int) r[1]);
+            e.putLong(KEY_TOKEN_TIME, now);
+            if (p.contains(KEY_TOKEN_COUNT)) {
+                e.remove(KEY_TOKEN_COUNT);
+                changed = true;
+            }
+        }
+        if (!fr.isEmpty()) {
+            if (!fr.equals(p.getString(KEY_TOKEN_RESET, ""))) changed = true;
+            e.putString(KEY_TOKEN_RESET, fr);
+        }
+        // Token Tambahan: jumlah + % + reset.
+        if (r[2] >= 0 || r[3] >= 0) {
+            if (r[2] >= 0) {
+                if (p.getLong(KEY_TOKEN_X_COUNT, -1) != r[2]) changed = true;
+                e.putLong(KEY_TOKEN_X_COUNT, r[2]);
+            } else if (p.contains(KEY_TOKEN_X_COUNT)) {
+                e.remove(KEY_TOKEN_X_COUNT);
+                changed = true;
+            }
+            if (r[3] >= 0) {
+                if (p.getInt(KEY_TOKEN_X_PCT, -1) != (int) r[3]) changed = true;
+                e.putInt(KEY_TOKEN_X_PCT, (int) r[3]);
+            } else if (p.contains(KEY_TOKEN_X_PCT)) {
+                e.remove(KEY_TOKEN_X_PCT);
+                changed = true;
+            }
+            e.putLong(KEY_TOKEN_X_TIME, now);
+        }
+        if (!xr.isEmpty()) {
+            if (!xr.equals(p.getString(KEY_TOKEN_X_RESET, ""))) changed = true;
+            e.putString(KEY_TOKEN_X_RESET, xr);
+        }
+        e.apply();
+        return changed;
+    }
+
+    /** Buat WebView tersembunyi 1x1 INVISIBLE untuk refresh token —
+     *  menempel ke rootFrame (bukan ke ScrollView) supaya tidak
+     *  menggeser konten apa pun. Hanya JavaScript + DOM storage yang
+     *  diaktifkan; tidak ada akses file, tidak ada media. onPageFinished
+     *  menjadwalkan pindaian 1,5 detik sesudah halaman selesai;
+     *  onReceivedError (frame utama) langsung lanjut profil berikut. */
+    private void ensureRefreshWebView() {
+        if (refreshWebView != null) return;
+        try {
+            WebView wv = new WebView(this);
+            wv.setVisibility(View.INVISIBLE);
+            WebSettings s = wv.getSettings();
+            s.setJavaScriptEnabled(true);
+            s.setDomStorageEnabled(true);
+            s.setCacheMode(WebSettings.LOAD_DEFAULT);
+            s.setAllowFileAccess(false);
+            s.setAllowContentAccess(false);
+            s.setMediaPlaybackRequiresUserGesture(true);
+            wv.setWebViewClient(new WebViewClient() {
+                @Override
+                public void onPageFinished(WebView view, String url) {
+                    if (!refreshRunning || refreshCancelled) return;
+                    if (refreshScanScheduled) return;
+                    refreshScanScheduled = true;
+                    final int seq = refreshSeq;
+                    final int pid = refreshCurrentPid;
+                    refreshHandler.postDelayed(new Runnable() {
+                        @Override public void run() {
+                            if (refreshRunning && !refreshCancelled
+                                    && seq == refreshSeq
+                                    && pid == refreshCurrentPid) {
+                                runRefreshScan(pid, seq);
+                            }
+                        }
+                    }, TOKEN_REFRESH_SCAN_DELAY_MS);
+                }
+
+                @Override
+                public void onReceivedError(WebView view,
+                        android.webkit.WebResourceRequest request,
+                        android.webkit.WebResourceError error) {
+                    if (!refreshRunning || refreshCancelled) return;
+                    if (request != null && !request.isForMainFrame()) return;
+                    processNextRefreshProfile();
+                }
+
+                @SuppressWarnings("deprecation")
+                @Override
+                public void onReceivedError(WebView view, int errorCode,
+                        String description, String failingUrl) {
+                    if (!refreshRunning || refreshCancelled) return;
+                    processNextRefreshProfile();
+                }
+            });
+            if (rootFrame != null) {
+                rootFrame.addView(wv, new FrameLayout.LayoutParams(1, 1));
+            }
+            refreshWebView = wv;
+        } catch (Exception ignored) {
+            refreshWebView = null;
+        }
+    }
+
+    // ---------- Helper cookie (cermin BrowserActivity, v3.0) ----------
+
+    /** Foto keadaan CookieManager sekarang (dua domain muse.ai,
+     *  dedupe per nama) — disimpan sebelum siklus refresh supaya
+     *  bisa dipulihkan di finally. */
+    private String snapshotCurrentCookies() {
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            java.util.LinkedHashMap<String, String> byName =
+                    new java.util.LinkedHashMap<String, String>();
+            for (String host : new String[]{"https://muse.ai",
+                    "https://www.muse.ai"}) {
+                String all = cm.getCookie(host);
+                if (all == null) continue;
+                for (String part : all.split(";")) {
+                    String t = part.trim();
+                    int eq = t.indexOf('=');
+                    if (eq > 0) byName.put(t.substring(0, eq).trim(), t);
+                }
+            }
+            StringBuilder sb = new StringBuilder();
+            for (String v : byName.values()) {
+                if (sb.length() > 0) sb.append("; ");
+                sb.append(v);
+            }
+            return LoginStatus.dedupeCookieString(sb.toString());
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** Pulihkan string cookie ke CookieManager (dua domain). Callback
+     *  after DIJAMIN jalan tepat sekali (guard AtomicBoolean +
+     *  fallback 5 detik bila callback WebView tidak kunjung datang). */
+    private void restoreCookieString(final String stored, final Runnable after) {
+        if (stored == null || stored.trim().isEmpty()) {
+            if (after != null) after.run();
+            return;
+        }
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            String[] parts = stored.split(";");
+            final java.util.concurrent.atomic.AtomicInteger pending =
+                    new java.util.concurrent.atomic.AtomicInteger(0);
+            final java.util.concurrent.atomic.AtomicBoolean done =
+                    new java.util.concurrent.atomic.AtomicBoolean(false);
+            final Runnable finish = new Runnable() {
+                @Override public void run() {
+                    if (done.compareAndSet(false, true) && after != null) {
+                        after.run();
+                    }
+                }
+            };
+            for (String raw : parts) {
+                String part = raw.trim();
+                if (part.isEmpty() || part.indexOf('=') <= 0) continue;
+                for (String host : new String[]{"https://muse.ai",
+                        "https://www.muse.ai"}) {
+                    pending.incrementAndGet();
+                    cm.setCookie(host, part, new ValueCallback<Boolean>() {
+                        @Override public void onReceiveValue(Boolean ok) {
+                            if (pending.decrementAndGet() == 0) finish.run();
+                        }
+                    });
+                }
+            }
+            if (pending.get() == 0) {
+                finish.run();
+            } else {
+                refreshHandler.postDelayed(finish, 5000);
+            }
+            cm.flush();
+        } catch (Exception e) {
+            if (after != null) after.run();
+        }
+    }
+
+    /** Hapus SEMUA cookie WebView (hanya cookie — bukan WebStorage /
+     *  cache, sama seperti v2.3/v2.9). Callback after DIJAMIN jalan
+     *  (guard + fallback 5 detik). */
+    private void clearCookiesOnly(final Runnable after) {
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            final java.util.concurrent.atomic.AtomicBoolean done =
+                    new java.util.concurrent.atomic.AtomicBoolean(false);
+            final Runnable finish = new Runnable() {
+                @Override public void run() {
+                    if (done.compareAndSet(false, true) && after != null) {
+                        after.run();
+                    }
+                }
+            };
+            cm.removeAllCookies(new ValueCallback<Boolean>() {
+                @Override public void onReceiveValue(Boolean ok) {
+                    try {
+                        CookieManager.getInstance().flush();
+                    } catch (Exception ignored) {
+                    }
+                    finish.run();
+                }
+            });
+            refreshHandler.postDelayed(finish, 5000);
+        } catch (Exception e) {
+            if (after != null) after.run();
+        }
+    }
+
+    /** Pulihkan cookie tersimpan satu profil ke CookieManager. */
+    private void restoreProfileCookies(int id, Runnable after) {
+        restoreCookieString(prefs(id).getString(KEY_COOKIES, ""), after);
+    }
+
+    // ---------- Migrasi v3.0 ----------
+
+    /**
+     * Migrasi v3.0 BUG A (sekali jalan): bersihkan duplikat persis dari
+     * string cookie tersimpan tiap profil (LoginStatus
+     * .dedupeCookieString) — entri yang sama dua kali kini tersimpan
+     * sekali, jadi "COOKIE TERSIMPAN (2)" yang duplikat kembali (1)
+     * pada refresh kartu berikutnya (hitungan sendiri sudah didedupe
+     * per nilai di LoginStatus.authCookieCount).
+     */
+    private void migrateV30CookieDedup() {
+        SharedPreferences s = getSharedPreferences(PREF_SETTINGS, MODE_PRIVATE);
+        if (s.getBoolean(KEY_MIGRATED_V30_COOKIE_DEDUP, false)) return;
+        for (int i = 1; i <= getProfileCount(); i++) {
+            SharedPreferences p = prefs(i);
+            String stored = p.getString(KEY_COOKIES, "");
+            String clean = LoginStatus.dedupeCookieString(stored);
+            if (!clean.equals(stored == null ? "" : stored)) {
+                p.edit().putString(KEY_COOKIES, clean).apply();
+            }
+        }
+        s.edit().putBoolean(KEY_MIGRATED_V30_COOKIE_DEDUP, true).apply();
+    }
+
+    /**
+     * Migrasi v3.0 BUG B (sekali jalan): hapus jumlah Token Gratis yang
+     * tersimpan (KEY_TOKEN_COUNT) dari semua profil — Token Gratis
+     * TIDAK PERNAH punya jumlah; detektor v3.0 juga tidak lagi
+     * mengembalikannya, jadi tidak akan tersimpan lagi. Kartu +
+     * STATISTIK sesudah ini hanya menampilkan % digunakan.
+     */
+    private void migrateV30FreeTokenCount() {
+        SharedPreferences s = getSharedPreferences(PREF_SETTINGS, MODE_PRIVATE);
+        if (s.getBoolean(KEY_MIGRATED_V30_FREE_TOKEN_COUNT, false)) return;
+        for (int i = 1; i <= getProfileCount(); i++) {
+            SharedPreferences p = prefs(i);
+            if (p.contains(KEY_TOKEN_COUNT)) {
+                p.edit().remove(KEY_TOKEN_COUNT).apply();
+            }
+        }
+        s.edit().putBoolean(KEY_MIGRATED_V30_FREE_TOKEN_COUNT, true).apply();
+    }
+
+    // ---------- Footer halaman awal (v3.0) ----------
+
+    /**
+     * v3.0: FOOTER di PALING BAWAH konten scroll halaman awal (di
+     * bawah disclaimer) — rata tengah, tema hijau + font pixel yang
+     * sama: garis hijau tipis, "Powered by Muse Multi" (logo M kecil),
+     * "vX.Y • Bukan aplikasi resmi Meta/Muse" (versi dibaca runtime
+     * lewat PackageManager — JANGAN hardcode), dan baris "Privasi •
+     * Ketentuan • DMCA" yang masing-masing membuka dialog teks jujur
+     * (bukan tautan palsu — tidak ada halaman web-nya). Semua baris
+     * dihitung muat satu baris di lebar 390px (lihat test-v30.py).
+     */
+    private void buildFooter(LinearLayout root) {
+        View div = new View(this);
+        div.setBackgroundColor(GREEN);
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        divLp.setMargins(0, dp(16), 0, dp(12));
+        div.setLayoutParams(divLp);
+        root.addView(div);
+
+        // "Powered by Muse Multi" + logo M kecil, rata tengah.
+        LinearLayout powered = new LinearLayout(this);
+        powered.setOrientation(LinearLayout.HORIZONTAL);
+        powered.setGravity(Gravity.CENTER);
+        TextView mBox = new TextView(this);
+        mBox.setText("M");
+        mBox.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        mBox.setTextSize(12);
+        mBox.setTextColor(BG);
+        mBox.setBackgroundColor(GREEN);
+        mBox.setGravity(Gravity.CENTER);
+        mBox.setLayoutParams(new LinearLayout.LayoutParams(dp(20), dp(20)));
+        powered.addView(mBox);
+        TextView poweredText = new TextView(this);
+        poweredText.setText("Powered by Muse Multi");
+        poweredText.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        poweredText.setTextSize(12);
+        poweredText.setTextColor(GREEN);
+        LinearLayout.LayoutParams ptLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        ptLp.setMargins(dp(8), 0, 0, 0);
+        poweredText.setLayoutParams(ptLp);
+        powered.addView(poweredText);
+        root.addView(powered);
+
+        // Versi runtime + disclaimer singkat, rata tengah.
+        TextView verLine = new TextView(this);
+        verLine.setText("v" + appVersionName()
+                + "  •  Bukan aplikasi resmi Meta/Muse");
+        verLine.setTypeface(Typeface.MONOSPACE);
+        verLine.setTextSize(11);
+        verLine.setTextColor(MUTED);
+        verLine.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams verLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        verLp.setMargins(0, dp(8), 0, 0);
+        verLine.setLayoutParams(verLp);
+        root.addView(verLine);
+
+        // "Privasi • Ketentuan • DMCA" — bisa diketuk, buka dialog.
+        LinearLayout links = new LinearLayout(this);
+        links.setOrientation(LinearLayout.HORIZONTAL);
+        links.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams linksLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        linksLp.setMargins(0, dp(8), 0, 0);
+        links.setLayoutParams(linksLp);
+        links.addView(footerLink("Privasi",
+                "Muse Multi menyimpan semua data (profil, cookie, "
+                + "pengaturan) hanya di HP kamu. Tidak ada kata sandi "
+                + "yang disimpan, tidak ada data yang dikirim ke server "
+                + "mana pun."));
+        links.addView(footerDot());
+        links.addView(footerLink("Ketentuan",
+                "Muse Multi adalah aplikasi pribadi untuk memakai akun "
+                + "Muse kamu sendiri. Bukan aplikasi resmi Meta/Muse. "
+                + "Login selalu manual."));
+        links.addView(footerDot());
+        links.addView(footerLink("DMCA",
+                "Muse Multi tidak menghosting konten apa pun. Semua "
+                + "konten berasal dari muse.ai dan tetap milik "
+                + "pemiliknya."));
+        root.addView(links);
+    }
+
+    /** Satu item tautan footer: teks hijau kecil yang bisa diketuk. */
+    private TextView footerLink(final String title, final String message) {
+        TextView tv = new TextView(this);
+        tv.setText(title);
+        tv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        tv.setTextSize(11);
+        tv.setTextColor(GREEN);
+        tv.setPadding(dp(8), dp(4), dp(8), dp(4));
+        tv.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                showInfoDialog(title, message);
+            }
+        });
+        return tv;
+    }
+
+    /** Pemisah "•" di antara tautan footer. */
+    private TextView footerDot() {
+        TextView tv = new TextView(this);
+        tv.setText("•");
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setTextSize(11);
+        tv.setTextColor(MUTED);
+        tv.setGravity(Gravity.CENTER);
+        return tv;
+    }
+
+    /** Dialog info kecil (footer): judul + teks jujur, ikut tema. */
+    private void showInfoDialog(String title, String message) {
+        try {
+            AlertDialog dlg = new AlertDialog.Builder(this)
+                    .setTitle(title)
+                    .setMessage(message)
+                    .setPositiveButton("OK", null)
+                    .create();
+            dlg.show();
+            themeDialog(dlg);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Nama versi aplikasi saat runtime (PackageManager) — dipakai
+     *  footer supaya selalu benar tiap rilis (jangan hardcode). */
+    private String appVersionName() {
+        try {
+            return getPackageManager().getPackageInfo(
+                    getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "?";
         }
     }
 
@@ -1135,6 +1947,16 @@ public class MainActivity extends Activity {
         long c = pr.getLong(extra ? KEY_TOKEN_X_COUNT : KEY_TOKEN_COUNT, -1);
         int pc = pr.getInt(extra ? KEY_TOKEN_X_PCT : KEY_TOKEN_PCT, -1);
         String label = extra ? "Token Tambahan" : "Token Gratis";
+        // v3.0 (BUG B, ATURAN TETAP): Token Gratis TIDAK PERNAH
+        // menampilkan jumlah (B/M/K) — HANYA persen ("Token Gratis:
+        // 0% digunakan"). Jumlah yang tersimpan (mis. "20B" liar)
+        // DIABAIKAN di sini (dan dihapus oleh migrasi v3.0 +
+        // fetchTokenUsage/applyTokenScanResult). Token Tambahan tetap
+        // menampilkan jumlah + persen ("31M • 0% digunakan").
+        if (!extra) {
+            if (pc >= 0) return label + ": " + pc + "% digunakan";
+            return label + ": —";
+        }
         if (c < 0 && pc < 0) return label + ": —";
         if (c >= 0 && pc >= 0) {
             return label + ": " + ProfileStats.formatCompact(c)
@@ -1166,7 +1988,9 @@ public class MainActivity extends Activity {
         SharedPreferences pr = prefs(pid);
         long c = pr.getLong(extra ? KEY_TOKEN_X_COUNT : KEY_TOKEN_COUNT, -1);
         int pc = pr.getInt(extra ? KEY_TOKEN_X_PCT : KEY_TOKEN_PCT, -1);
-        boolean detected = c >= 0 || pc >= 0;
+        // v3.0 (BUG B): baris Gratis "terdeteksi" HANYA dari % — jumlah
+        // gratis (bila masih tersimpan) tidak boleh membuatnya hijau.
+        boolean detected = extra ? (c >= 0 || pc >= 0) : (pc >= 0);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
         LinearLayout line = new LinearLayout(this);
@@ -1289,18 +2113,25 @@ public class MainActivity extends Activity {
         return statCell(iconRes, "0", label, noPctSub, 20);
     }
 
-    /** v2.2: box TOTAL TOKEN GRATIS di STATISTIK — total semua akun. */
+    /** v2.2: box TOTAL TOKEN GRATIS di STATISTIK — total semua akun.
+     *  v3.0 (BUG B, ATURAN TETAP): box ini TIDAK PERNAH menampilkan
+     *  jumlah — hanya % digunakan keseluruhan (rata-rata % semua akun
+     *  yang % -nya diketahui, lihat ProfileStats.avgUsedPct). Tanpa
+     *  jumlah, % keseluruhan tidak bisa dihitung dari total implisit,
+     *  jadi rata-rata dipakai; "—" bila tidak ada % yang diketahui. */
     private LinearLayout tokenFreeCell() {
         int n = getProfileCount();
-        long[] counts = new long[n];
         int[] pcts = new int[n];
         for (int i = 1; i <= n; i++) {
-            SharedPreferences p = prefs(i);
-            counts[i - 1] = p.getLong(KEY_TOKEN_COUNT, -1);
-            pcts[i - 1] = p.getInt(KEY_TOKEN_PCT, -1);
+            pcts[i - 1] = prefs(i).getInt(KEY_TOKEN_PCT, -1);
         }
-        return tokenTotalCell(R.drawable.ic_token, "TOKEN GRATIS",
-                counts, pcts, "paket gratis");
+        int avg = ProfileStats.avgUsedPct(pcts);
+        if (avg < 0) {
+            return statCell(R.drawable.ic_token, "—", "TOKEN GRATIS",
+                    "buka halaman akun", 20);
+        }
+        return statCell(R.drawable.ic_token, avg + "%", "TOKEN GRATIS",
+                "% digunakan keseluruhan", 20);
     }
 
     /** v2.2: box TOTAL TOKEN TAMBAHAN di STATISTIK — total semua akun. */
@@ -1775,16 +2606,25 @@ public class MainActivity extends Activity {
 
     // v1.5: chip ikut tema — aktif hijau muda di siang / hijau gelap di
     // malam; nonaktif memakai CARD2 supaya teks MUTED tetap terbaca.
+    /**
+     * v3.0 (POLES UI, permintaan Wily 5 Des 2026 ~06:17 WIB): chip
+     * status COOKIE TERSIMPAN kini chip yang DIRANCANG, bukan kotak
+     * outline polos — latar hijau REDUP (tint ~20% GREEN di atas
+     * kartu) + border hijau 2dp + sudut MEMBULAT 8dp (pengecualian
+     * dari gaya pixel kotak di tempat lain — diminta Wily). Keadaan
+     * nonaktif bentuknya sama dengan warna redup (CARD2 + BORDER).
+     * Hanya dipakai chip cookie (satu-satunya pemanggil chipBg).
+     */
     private GradientDrawable chipBg(boolean active) {
         GradientDrawable d = new GradientDrawable();
         if (active) {
-            d.setColor(GREEN_DEEP);
-            d.setStroke(dp(1), GREEN);
+            d.setColor((GREEN & 0x00FFFFFF) | 0x33000000);
+            d.setStroke(dp(2), GREEN);
         } else {
             d.setColor(CARD2);
             d.setStroke(dp(1), BORDER);
         }
-        d.setCornerRadius(0);
+        d.setCornerRadius(dp(8));
         return d;
     }
 
@@ -1956,20 +2796,23 @@ public class MainActivity extends Activity {
         // kartu (onResume).
         card.addView(tokenRowsBlock(profileId));
 
-        // Chip status kotak.
+        // v3.0 (POLES UI): chip status cookie yang dirancang — ikon
+        // cookie SVG yang proper (ic_cookie, ada sejak v2.2) BUKAN
+        // centang polos; padding lebih lega (12dp/8dp) + jarak ikon
+        // 8dp. Teks + posisi + fungsi TIDAK berubah.
         TextView chip = new TextView(this);
         chip.setText(active
                 ? "COOKIE TERSIMPAN  (" + count + ")"
                 : "BELUM LOGIN");
         chip.setCompoundDrawablesWithIntrinsicBounds(
-                iconSmall(active ? R.drawable.ic_check : R.drawable.ic_circle,
+                iconSmall(active ? R.drawable.ic_cookie : R.drawable.ic_circle,
                         active ? GREEN : MUTED), null, null, null);
-        chip.setCompoundDrawablePadding(dp(6));
+        chip.setCompoundDrawablePadding(dp(8));
         chip.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         chip.setTextSize(11);
         chip.setTextColor(active ? GREEN : MUTED);
         chip.setBackground(chipBg(active));
-        chip.setPadding(dp(10), dp(6), dp(10), dp(6));
+        chip.setPadding(dp(12), dp(8), dp(12), dp(8));
         LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         chipLp.setMargins(0, dp(12), 0, dp(12));
@@ -2034,6 +2877,9 @@ public class MainActivity extends Activity {
         openBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                // v3.0: batalkan refresh token SEBELUM browser dibuka —
+                // refresh tidak boleh lagi menyentuh cookie sesudah ini.
+                cancelTokenRefresh();
                 Intent it = new Intent(MainActivity.this, BrowserActivity.class);
                 it.putExtra("profileId", profileId);
                 it.putExtra("profileName", name);
