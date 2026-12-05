@@ -178,6 +178,15 @@ import java.util.Locale;
  * BrowserActivity) — tidak di-hack. Izin mikrofon diperbaiki di
  * BrowserActivity (penjelasan dulu, tangguhkan keputusan web,
  * "Buka Pengaturan" bila ditolak permanen).
+ * v3.1 (permintaan Wily, 5 Des 2026 ~06:25 WIB): REDESAIN BESAR seksi
+ * STATISTIK — 9 box + urutan + grid 2 kolom TETAP, tapi tiap box kini
+ * kartu dashboard modern: chip ikon bertint (ikon SVG konteks di dalam
+ * kotak tint hijau membulat, bukan telanjang), nilai lebih besar,
+ * sudut kartu membulat 8dp (konsisten dengan chip cookie v3.0).
+ * Data REALTIME: seksi STATISTIK di-re-render tiap akhir siklus
+ * refresh token 60 detik (refreshStatsSection) + tiap ada perubahan
+ * data (buildProfileCards) — tanpa buka-tutup halaman / restart.
+ * Aturan tetap: TOKEN GRATIS hanya % (tanpa jumlah B/M/K).
  * Bukan aplikasi resmi Meta/Muse. Login manual oleh pengguna,
  * cookie/sesi hanya disimpan lokal di HP ini (SharedPreferences privat).
  */
@@ -1030,6 +1039,13 @@ public class MainActivity extends Activity {
         }
         // Dibatalkan (browser dibuka / dijeda): JANGAN sentuh cookie —
         // BrowserActivity mengatur cookienya sendiri mulai dari clear.
+        if (refreshForeground && !refreshCancelled) {
+            // v3.1: re-render STATISTIK tiap akhir siklus refresh
+            // normal — semua box ikut berubah langsung saat datanya
+            // berubah (walau tidak ada nilai token yang berubah di
+            // siklus ini, mis. hitungan cookie/sesi ikut segar).
+            refreshStatsSection();
+        }
         refreshLastTime = System.currentTimeMillis();
         if (refreshForeground) {
             refreshHandler.postDelayed(refreshTickRunnable,
@@ -1651,6 +1667,13 @@ public class MainActivity extends Activity {
      *  - Terakhir Login: waktu login terakhir di semua profil.
      * Grid 2 kolom kotak pixel sesuai tema; lebar pas HP, tidak overflow
      * (kotak weight 1, teks single-line + ellipsize).
+     * v3.1 (REDESAIN, permintaan Wily 5 Des 2026 ~06:25 WIB): 9 box +
+     * urutan + grid 2 kolom TETAP, tapi tiap box kini kartu dashboard
+     * modern — chip ikon bertint (statIconChip), nilai 22sp, sudut
+     * membulat 8dp (statCardBg, konsisten dengan chip cookie v3.0);
+     * header STATISTIK ikut membulat (isi tetap). Data REALTIME:
+     * seksi ini di-re-render tiap akhir siklus refresh 60 detik
+     * (refreshStatsSection) + tiap perubahan data (buildProfileCards).
      */
     private void buildStatsSection() {
         if (statsContainer == null) return;
@@ -1682,7 +1705,7 @@ public class MainActivity extends Activity {
         LinearLayout statHeader = new LinearLayout(this);
         statHeader.setOrientation(LinearLayout.HORIZONTAL);
         statHeader.setGravity(Gravity.CENTER);
-        statHeader.setBackground(cardBg());
+        statHeader.setBackground(statCardBg());
         statHeader.setPadding(dp(12), dp(10), dp(12), dp(10));
         LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1723,14 +1746,14 @@ public class MainActivity extends Activity {
         statsContainer.addView(statHeader);
 
         statsContainer.addView(statsGridRow(
-                statCell(R.drawable.ic_user, String.valueOf(loggedIn) + "/" + total, "PROFIL LOGIN", null, 20),
-                statCell(R.drawable.ic_bolt, String.valueOf(sesiAktif), "SESI AKTIF", null, 20)));
+                statCell(R.drawable.ic_user, String.valueOf(loggedIn) + "/" + total, "PROFIL LOGIN", null, 22),
+                statCell(R.drawable.ic_bolt, String.valueOf(sesiAktif), "SESI AKTIF", null, 22)));
         // v2.0: sub-label memperjelas bedanya Total Cookie (SEMUA cookie)
         // dengan Token Muse (hanya cookie sesi/auth) — dulu dua angka ini
         // membingungkan karena 13 vs 2 tanpa penjelasan.
         statsContainer.addView(statsGridRow(
-                statCell(R.drawable.ic_cookie, String.valueOf(totalCookie), "TOTAL COOKIE", "semua cookie", 20),
-                statCell(R.drawable.ic_key, String.valueOf(tokenMuse), "TOKEN MUSE", "cookie sesi/auth", 20)));
+                statCell(R.drawable.ic_cookie, String.valueOf(totalCookie), "TOTAL COOKIE", "semua cookie", 22),
+                statCell(R.drawable.ic_key, String.valueOf(tokenMuse), "TOKEN MUSE", "cookie sesi/auth", 22)));
         // v2.2: Token Gratis (TOTAL semua akun) + Total Token Tambahan
         // (TOTAL semua akun) sebaris; Login Hari Ini jadi kotak
         // selebar penuh di bawahnya (tidak ada pasangan yang cocok).
@@ -1806,26 +1829,23 @@ public class MainActivity extends Activity {
         return row;
     }
 
-    /** v2.2: satu kotak statistik — ikon SVG konteks di ATAS (rata
-     *  tengah, 22dp, tint GREEN), angka besar hijau + label kecil
-     *  (+ sub-label kecil bila ada, mis. "semua cookie" — null berarti
-     *  tanpa sub). SEMUA isi rata tengah, padding konsisten dp(10),
-     *  supaya grid 2 kolom rapi pas lebar HP. iconRes 0 = tanpa ikon. */
+    /** v3.1: satu kotak statistik — REDESAIN ala kartu dashboard
+     *  modern: latar statCardBg() (sudut membulat 8dp), ikon SVG
+     *  konteks di dalam CHIP bertint 40x40dp (statIconChip, bukan
+     *  telanjang), nilai besar hijau + label kecil (+ sub-label kecil
+     *  bila ada, mis. "semua cookie" — null berarti tanpa sub).
+     *  SEMUA isi rata tengah, padding dp(12) vertikal / dp(8)
+     *  horizontal, supaya grid 2 kolom rapi pas lebar HP 390px
+     *  (nilai + label single-line + ellipsize sebagai pengaman).
+     *  iconRes 0 = tanpa chip. valueSp = ukuran nilai (grid: 22). */
     private LinearLayout statCell(int iconRes, String value, String label, String sub, int valueSp) {
         LinearLayout cell = new LinearLayout(this);
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setGravity(Gravity.CENTER);
-        cell.setBackground(cardBg());
-        cell.setPadding(dp(10), dp(10), dp(10), dp(10));
+        cell.setBackground(statCardBg());
+        cell.setPadding(dp(8), dp(12), dp(8), dp(12));
         if (iconRes != 0) {
-            android.widget.ImageView ic = new android.widget.ImageView(this);
-            ic.setImageResource(iconRes);
-            ic.setColorFilter(GREEN);
-            LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(dp(22), dp(22));
-            icLp.gravity = Gravity.CENTER_HORIZONTAL;
-            icLp.setMargins(0, 0, 0, dp(4));
-            ic.setLayoutParams(icLp);
-            cell.addView(ic);
+            cell.addView(statIconChip(iconRes));
         }
         TextView v = new TextView(this);
         v.setText(value);
@@ -1862,30 +1882,24 @@ public class MainActivity extends Activity {
         return cell;
     }
 
-    /** v2.2: kotak statistik selebar penuh — ikon SVG konteks di ATAS
-     *  (rata tengah, 22dp, tint GREEN), nilai besar + label (+ sub
-     *  opsional), semua rata tengah. Nilai TextView disimpan di tag
-     *  kotak supaya bisa di-update tanpa rebuild (dipakai Total Waktu
-     *  Login yang berdetak tiap 1 detik). iconRes 0 = tanpa ikon. */
+    /** v3.1: kotak statistik selebar penuh — REDESAIN yang sama
+     *  dengan statCell (latar statCardBg() sudut membulat 8dp, ikon
+     *  SVG konteks di dalam CHIP bertint 40x40dp, semua rata tengah).
+     *  Nilai TextView disimpan di tag kotak supaya bisa di-update
+     *  tanpa rebuild (dipakai Total Waktu Login yang berdetak tiap
+     *  1 detik). iconRes 0 = tanpa chip. */
     private LinearLayout fullWidthStatCell(int iconRes, String value, String label, String sub, int valueSp) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
-        box.setBackground(cardBg());
-        box.setPadding(dp(10), dp(10), dp(10), dp(10));
+        box.setBackground(statCardBg());
+        box.setPadding(dp(8), dp(12), dp(8), dp(12));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(0, dp(8), 0, 0);
         box.setLayoutParams(lp);
         if (iconRes != 0) {
-            android.widget.ImageView ic = new android.widget.ImageView(this);
-            ic.setImageResource(iconRes);
-            ic.setColorFilter(GREEN);
-            LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(dp(22), dp(22));
-            icLp.gravity = Gravity.CENTER_HORIZONTAL;
-            icLp.setMargins(0, 0, 0, dp(4));
-            ic.setLayoutParams(icLp);
-            box.addView(ic);
+            box.addView(statIconChip(iconRes));
         }
         TextView v = new TextView(this);
         v.setText(value);
@@ -2096,21 +2110,21 @@ public class MainActivity extends Activity {
             // v2.3: sub dipendekkan ("buka halaman akun") supaya muat
             // penuh di setengah lebar HP 390px tanpa terpotong elipsis.
             return statCell(iconRes, "—", label,
-                    "buka halaman akun", 20);
+                    "buka halaman akun", 22);
         }
         long[] t = ProfileStats.sumTokenTotals(counts, pcts);
         if (t[0] > 0 && t[1] >= 0) {
             return statCell(iconRes, ProfileStats.formatCompact(t[0]), label,
-                    t[1] + "% digunakan keseluruhan", 20);
+                    t[1] + "% digunakan keseluruhan", 22);
         }
         if (t[0] > 0) {
             return statCell(iconRes, ProfileStats.formatCompact(t[0]), label,
-                    noPctSub, 20);
+                    noPctSub, 22);
         }
         if (t[1] >= 0) {
-            return statCell(iconRes, t[1] + "%", label, "jumlah —", 20);
+            return statCell(iconRes, t[1] + "%", label, "jumlah —", 22);
         }
-        return statCell(iconRes, "0", label, noPctSub, 20);
+        return statCell(iconRes, "0", label, noPctSub, 22);
     }
 
     /** v2.2: box TOTAL TOKEN GRATIS di STATISTIK — total semua akun.
@@ -2128,10 +2142,10 @@ public class MainActivity extends Activity {
         int avg = ProfileStats.avgUsedPct(pcts);
         if (avg < 0) {
             return statCell(R.drawable.ic_token, "—", "TOKEN GRATIS",
-                    "buka halaman akun", 20);
+                    "buka halaman akun", 22);
         }
         return statCell(R.drawable.ic_token, avg + "%", "TOKEN GRATIS",
-                "% digunakan keseluruhan", 20);
+                "% digunakan keseluruhan", 22);
     }
 
     /** v2.2: box TOTAL TOKEN TAMBAHAN di STATISTIK — total semua akun. */
@@ -2572,6 +2586,19 @@ public class MainActivity extends Activity {
      *  buildProfileCards -> startLoginTimer (update langsung +
      *  postDelayed 1 detik); timerRunnable memanggil updateLoginTimers
      *  lalu me-repost dirinya sendiri; stop HANYA di onPause/onDestroy. */
+    /** v3.1: re-render HANYA seksi STATISTIK (tanpa rebuild kartu
+     *  profil) — dipanggil tiap akhir siklus refresh token 60 detik
+     *  yang normal (lihat finishTokenRefreshCycle) supaya SEMUA box
+     *  ikut berubah LANGSUNG saat datanya berubah (token, reset,
+     *  cookie, sesi, ...) tanpa buka-tutup halaman / restart.
+     *  Perubahan data lain (login/logout, tambah/hapus profil, reset
+     *  cookie, rename, avatar) sudah memanggil buildProfileCards()
+     *  yang me-rebuild seksi ini juga; "Total Waktu Login" tetap
+     *  di-update tiap 1 detik oleh updateLoginTimers. */
+    private void refreshStatsSection() {
+        buildStatsSection();
+    }
+
     private void updateLoginTimers() {
         // v1.9: total waktu login di seksi STATISTIK ikut berdetak.
         if (statsTotalLoginTime != null) {
@@ -2626,6 +2653,54 @@ public class MainActivity extends Activity {
         }
         d.setCornerRadius(dp(8));
         return d;
+    }
+
+    /**
+     * v3.1 (REDESAIN STATISTIK, permintaan Wily 5 Des 2026 ~06:25 WIB):
+     * latar kotak statistik ala kartu dashboard modern — sama seperti
+     * cardBg() (CARD + border 2dp) tapi sudut MEMBULAT 8dp (bukan
+     * kotak pixel), konsisten dengan chip cookie v3.0. Dipakai semua
+     * box statistik + header STATISTIK (satu zona dashboard yang
+     * koheren, inspirasi kartu statistik GitHub/mobile dashboard).
+     */
+    private GradientDrawable statCardBg() {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(CARD);
+        d.setStroke(dp(2), BORDER);
+        d.setCornerRadius(dp(8));
+        return d;
+    }
+
+    /** Latar chip ikon statistik: tint hijau ~15% di atas kartu +
+     *  sudut membulat 10dp (chip 40x40dp, ikon 22dp di tengah). */
+    private GradientDrawable statIconChipBg() {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor((GREEN & 0x00FFFFFF) | 0x26000000);
+        d.setCornerRadius(dp(10));
+        return d;
+    }
+
+    /** Chip ikon statistik 40x40dp: ikon SVG konteks (22dp, tint
+     *  GREEN) duduk di dalam kotak bertint membulat — gaya kartu
+     *  dashboard modern: ikon tidak lagi telanjang di atas kartu.
+     *  iconRes 0 = tanpa chip. Margin bawah 6dp sebelum nilai. */
+    private android.widget.FrameLayout statIconChip(int iconRes) {
+        android.widget.FrameLayout chip = new android.widget.FrameLayout(this);
+        chip.setBackground(statIconChipBg());
+        LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
+                dp(40), dp(40));
+        chipLp.gravity = Gravity.CENTER_HORIZONTAL;
+        chipLp.setMargins(0, 0, 0, dp(6));
+        chip.setLayoutParams(chipLp);
+        android.widget.ImageView ic = new android.widget.ImageView(this);
+        ic.setImageResource(iconRes);
+        ic.setColorFilter(GREEN);
+        android.widget.FrameLayout.LayoutParams icLp =
+                new android.widget.FrameLayout.LayoutParams(
+                        dp(22), dp(22), Gravity.CENTER);
+        ic.setLayoutParams(icLp);
+        chip.addView(ic);
+        return chip;
     }
 
     private GradientDrawable primaryBtnBg() {
