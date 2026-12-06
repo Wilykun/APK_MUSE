@@ -9,7 +9,9 @@
 
 <p align="center"><b>Profil Muse tanpa batas, satu APK. Pindah akun tanpa logout-login ulang.</b></p>
 
-<p align="center">Bukan aplikasi resmi Meta/Muse.</p>
+<p align="center">
+  <img src="https://img.shields.io/badge/Bukan_Aplikasi_Resmi_Meta%2FMuse-FF6B6B?style=flat-square" alt="Bukan aplikasi resmi Meta/Muse">
+</p>
 
 <p align="center">
   <a href="https://github.com/Wilykun/APK_MUSE/releases/download/v3.3/Muse-Multi-v3.3-release.apk"><img src="https://img.shields.io/badge/Download-APK_v3.3-4ADE80?style=for-the-badge&logo=android" alt="Download APK v3.3"></a>
@@ -17,74 +19,76 @@
 </p>
 
 <p align="center">
-  <b>Versi terbaru: v3.3</b> • Paket <code>com.wily.musemulti</code> • minSdk 21 • targetSdk 28 • ±408 KB<br>
-  SHA-256: <code>84f58e2c5317f20b30aa44bb84b6971f4065215ad5e036765343ba94ce81234d</code>
+  <img src="https://img.shields.io/badge/Token-Realtime-4ADE80?style=flat-square&logo=firebase" alt="Token Realtime">
+  <img src="https://img.shields.io/badge/Voice_Call-Jalan-4ADE80?style=flat-square&logo=zoom" alt="Voice Call Jalan">
+  <img src="https://img.shields.io/badge/Multi_Akun-Tanpa_Batas-4ADE80?style=flat-square&logo=android" alt="Multi Akun Tanpa Batas">
+  <img src="https://img.shields.io/badge/Statistik-Realtime-4ADE80?style=flat-square&logo=grafana" alt="Statistik Realtime">
 </p>
 
----
+## Sekilas
 
-<details>
-<summary><b>Fitur</b></summary>
+|  |  |
+|---|---|
+| **Versi terbaru** | v3.3 |
+| **Ukuran** | ±408 KB |
+| **Android** | 21+ • Target SDK 28 |
+| **Paket** | `com.wily.musemulti` |
+| **SHA-256** | `84f58e2c5317f20b30aa44bb84b6971f4065215ad5e036765343ba94ce81234d` |
 
-- **Profil tanpa batas** — mulai dari 5 profil, tambah sebanyak yang kamu mau, nama profil bisa diedit, profil bisa dihapus
-- **Cookie tiap profil tersimpan terpisah**, lokal di HP — pindah akun tanpa logout-login ulang
-- **Deteksi login akurat** — dari halaman muse.ai + cookie sesi, bukan tebak-tebakan
-- **Tombol telepon muncul** — user-agent Chrome (tanpa penanda WebView) + izin mic proaktif sebelum halaman dimuat
-- **Token realtime mengikuti chat** — dibaca ulang habis balasan Muse selesai, langsung dari halaman Penggunaan + jalur JSON subscription (fallback halaman bila JSON tidak bisa)
-- **STATISTIK baru** — kartu dashboard modern: chip ikon bertint per box, sudut membulat, nilai lebih besar; data ikut berubah realtime
-- **Token + Reset realtime** — auto-refresh tiap 60 detik di halaman awal, per akun, tanpa buka browser
-- **Mikrofon jalan** — penjelasan izin dulu saat dipakai, tombol Buka Pengaturan bila ditolak permanen
-- **Footer** — "Powered by Muse Multi" + Privasi/Ketentuan/DMCA di paling bawah halaman awal
-- **Unggah file & panggilan** — menu `+` di chat (Kamera / Foto / Video / File) membuka pemilih file, ikon telepon meminta izin mic/kamera
-- **Loading mulus** — cache dipertahankan saat buka/ganti akun, layar loading turun hanya setelah konten tampil
-- **Riwayat login** — baris `RIWAYAT LOGIN` di kartu profil: waktu login sesi ini, tanggal + jam:menit tanpa detik
-- **Tema Malam / Siang / System** — di halaman awal dan di dalam browser, halaman web ikut gelap
-- **Avatar akun** — otomatis dari muse.ai atau pilih manual dengan ketuk avatar
-- **Token per akun** — Token Gratis dan Token Tambahan dipisah, jumlah K/M/B + % **digunakan** + bar limit (hijau 0–49%, kuning 50–89%, merah 90–100% kena limit); info reset tampil bila ada di halaman, hanya untuk Token Gratis
-- **Statistik realtime** — Profil Login, Sesi Aktif, Total Cookie, Token Muse, Token Gratis (total semua akun), Total Token Tambahan, Login Hari Ini, Terakhir Login, Total Waktu Login — semua rata tengah dengan ikon
-- **Penanda akun aktif** — `(aktif)` + titik hijau di toolbar, baris akun aktif menonjol + centang di dialog pindah profil
-- **Pindah akun cepat** — hanya sesi (cookie) yang dibersihkan, halaman dimuat cepat, ada loading `Beralih ke...`
-- **Background anime** + logo Muse asli di header
-- **Back** mengikuti riwayat WebView dulu
+## Fitur
 
-</details>
+| Fitur | Keterangan |
+|---|---|
+| ![Profil](https://img.shields.io/badge/Profil_Tanpa_Batas-4ADE80?style=flat-square&logo=android) | Mulai dari 5 profil, tambah sebanyak yang kamu mau, nama profil bisa diedit, profil bisa dihapus |
+| ![Cookie](https://img.shields.io/badge/Cookie_Terpisah-4ADE80?style=flat-square&logo=android) | Cookie tiap profil tersimpan terpisah, lokal di HP — pindah akun tanpa logout-login ulang |
+| ![Login](https://img.shields.io/badge/Deteksi_Login-4ADE80?style=flat-square&logo=googlechrome) | Akurat, dari halaman muse.ai + cookie sesi, bukan tebak-tebakan |
+| ![Telepon](https://img.shields.io/badge/Tombol_Telepon-4ADE80?style=flat-square&logo=zoom) | User-agent Chrome (tanpa penanda WebView) + izin mic proaktif — tombol call asli muse.ai muncul di chat |
+| ![Token](https://img.shields.io/badge/Token_Realtime-4ADE80?style=flat-square&logo=firebase) | Dibaca ulang habis balasan Muse selesai, langsung dari halaman Penggunaan + jalur JSON subscription |
+| ![Statistik](https://img.shields.io/badge/STATISTIK_Baru-4ADE80?style=flat-square&logo=grafana) | Kartu dashboard modern: chip ikon bertint per box, sudut membulat, nilai lebih besar; data ikut berubah realtime |
+| ![Refresh](https://img.shields.io/badge/Token_+_Reset_Realtime-4ADE80?style=flat-square&logo=git) | Auto-refresh tiap 60 detik di halaman awal, per akun, tanpa buka browser |
+| ![Mic](https://img.shields.io/badge/Mikrofon-4ADE80?style=flat-square&logo=discord) | Penjelasan izin dulu saat dipakai, tombol Buka Pengaturan bila ditolak permanen |
+| ![File](https://img.shields.io/badge/Unggah_File-4ADE80?style=flat-square&logo=googledrive) | Menu `+` di chat (Kamera / Foto / Video / File) membuka pemilih file, ikon telepon meminta izin mic/kamera |
+| ![Loading](https://img.shields.io/badge/Loading_Mulus-4ADE80?style=flat-square&logo=cloudflare) | Cache dipertahankan saat buka/ganti akun, layar loading turun hanya setelah konten tampil |
+| ![Riwayat](https://img.shields.io/badge/Riwayat_Login-4ADE80?style=flat-square&logo=github) | Baris `RIWAYAT LOGIN` di kartu profil: waktu login sesi ini, tanggal + jam:menit tanpa detik |
+| ![Tema](https://img.shields.io/badge/Tema-4ADE80?style=flat-square&logo=brave) | Malam / Siang / System — di halaman awal dan di dalam browser, halaman web ikut gelap |
+| ![Avatar](https://img.shields.io/badge/Avatar_Akun-4ADE80?style=flat-square&logo=instagram) | Otomatis dari muse.ai atau pilih manual dengan ketuk avatar |
+| ![Token Akun](https://img.shields.io/badge/Token_Per_Akun-4ADE80?style=flat-square&logo=bitcoin) | Token Gratis dan Token Tambahan dipisah, jumlah K/M/B + % **digunakan** + bar limit (hijau 0–49%, kuning 50–89%, merah 90–100% kena limit); info reset tampil bila ada di halaman, hanya untuk Token Gratis |
+| ![Statistik Total](https://img.shields.io/badge/Statistik_Realtime-4ADE80?style=flat-square&logo=grafana) | Profil Login, Sesi Aktif, Total Cookie, Token Muse, Token Gratis (total semua akun), Total Token Tambahan, Login Hari Ini, Terakhir Login, Total Waktu Login — semua rata tengah dengan ikon |
+| ![Aktif](https://img.shields.io/badge/Akun_Aktif-4ADE80?style=flat-square&logo=signal) | `(aktif)` + titik hijau di toolbar, baris akun aktif menonjol + centang di dialog pindah profil |
+| ![Pindah](https://img.shields.io/badge/Pindah_Akun_Cepat-4ADE80?style=flat-square&logo=threads) | Hanya sesi (cookie) yang dibersihkan, halaman dimuat cepat, ada loading `Beralih ke...` |
+| ![Tampilan](https://img.shields.io/badge/Background_Anime-4ADE80?style=flat-square&logo=youtube) | Background anime kiriman Wily + logo Muse asli di header |
+| ![Back](https://img.shields.io/badge/Back_WebView-4ADE80?style=flat-square&logo=firefox) | Tombol Back mengikuti riwayat WebView dulu |
 
-<details>
-<summary><b>Cara install</b></summary>
+## Cara install
 
 1. Download APK v3.3 di atas
 2. Izinkan "Install dari sumber tak dikenal" di HP
 3. Ketuk APK → Install
 4. Update ke versi baru: install langsung menimpa versi lama, **login tidak hilang** (jangan uninstall dulu)
 
-</details>
-
-<details>
-<summary><b>Cara login</b></summary>
+## Cara login
 
 1. Buka **Muse Multi** → ketuk **LOGIN** di profil yang belum login (atau **BUKA** kalau sudah login)
 2. Login manual di muse.ai — tanpa password tersimpan
 3. Kembali ke daftar — cookie tersimpan otomatis, timer login mulai berjalan
 4. Ulangi untuk profil lainnya
 
-</details>
-
-<details>
-<summary><b>Ganti profil</b></summary>
+## Ganti profil
 
 Ketuk tombol menu (☰) di kanan atas browser → **Pindah Akun** → pilih profil. Aplikasi menyimpan sesi profil aktif, membersihkan sesi WebView, lalu memulihkan sesi profil tujuan. Akun yang sedang dipakai ditandai `(aktif)` + titik hijau.
 
-</details>
+## Token & Statistik
 
-<details>
-<summary><b>Token &amp; Statistik</b></summary>
+% token adalah **% digunakan**, dibaca dari indikator pemakaian di halaman yang sedang dimuat — tidak pernah angka palsu, tampil `—` kalau tidak ketemu.
 
-- % token adalah **% digunakan**, dibaca dari indikator pemakaian di halaman yang sedang dimuat — tidak pernah angka palsu, tampil `—` kalau tidak ketemu
-- **Token Gratis**: 100% digunakan berarti kena limit, menunggu reset sesuai tanggal di halaman (baris `Reset:` hanya ada di Token Gratis)
-- **Token Tambahan**: tidak punya reset
-- Box **Token Gratis** di Statistik = total semua akun login; box **Total Token Tambahan** = total token tambahan semua akun login
+|  | Token Gratis | Token Tambahan |
+|---|---|---|
+| **Tampilan** | % digunakan saja | jumlah + % digunakan |
+| **Reset** | Ada — baris `Reset:` (mis. `Reset: 11 Des`) | Tidak ada, tidak pernah kedaluwarsa |
+| **100% digunakan** | Kena limit (bar merah) | — |
+| **0% digunakan** | Belum dipakai (bar hijau) | Belum dipakai (bar hijau) |
 
-</details>
+Box **Token Gratis** di Statistik = total semua akun login; box **Total Token Tambahan** = total token tambahan semua akun login.
 
 <details>
 <summary><b>Batasan</b></summary>
@@ -109,25 +113,27 @@ Ketuk tombol menu (☰) di kanan atas browser → **Pindah Akun** → pilih prof
 <details>
 <summary><b>Riwayat versi</b></summary>
 
-- **v3.3** — Fix tombol telepon / voice call di chat (user-agent Chrome + izin mic proaktif)
-- **v3.2** — Token auto-detect realtime mengikuti chat, baca dari halaman Penggunaan + jalur JSON subscription
-- **v3.1** — Redesain besar STATISTIK + data realtime, semua kode dicek penuh
-- **v3.0** — Token + Reset realtime 60 detik, mikrofon jalan, Token Gratis hanya persen, cookie duplikat dibersihkan, footer baru
-- **v2.9** — Unggah file + telepon jalan, loading mulus seperti muse.ai asli
-- **v2.8** — Baris LOGIN/UPTIME diganti RIWAYAT LOGIN (tanggal + jam:menit tanpa detik)
-- **v2.7** — Deteksi token dari halaman Penggunaan (kata 'digunakan'), reset 'diatur ulang pada 11 Des', nilai lama yang salah tertimpa
-- **v2.6** — Header STATISTIK berikon + kotak, penanda akun aktif lebih jelas, LOGIN/UPTIME horizontal realtime
-- **v2.5** — % token = digunakan (bukan tersisa), reset hanya untuk Token Gratis
-- **v2.4** — Judul STATISTIK rata tengah, bar limit = pemakaian, info reset token
-- **v2.3** — Perbaiki layar hitam/error saat pindah akun, penanda `(aktif)` di toolbar
-- **v2.2** — Token Gratis vs Token Tambahan dipisah, Total Token Tambahan, statistik berikon rata tengah
-- **v2.1** — Mode gelap halaman web menetap, token per akun, fix sesi bocor
-- **v2.0** — Logo Muse asli, edit nama profil, kartu Token Gratis
-- **v1.9** — Avatar manual, tema di toolbar browser, seksi STATISTIK
-- **v1.8** — Avatar akun otomatis
-- **v1.7** — Background anime, retry otomatis saat DNS gagal
-- **v1.6** — Perbaiki hapus akun
-- **v1.5** — Profil tanpa batas, timer login, tema, HAPUS AKUN
+| Versi | Tanggal | Yang baru |
+|---|---|---|
+| **v3.3** | 6 Des 2026 | Fix tombol telepon / voice call di chat (user-agent Chrome + izin mic proaktif) |
+| **v3.2** | 6 Des 2026 | Token auto-detect realtime mengikuti chat, baca dari halaman Penggunaan + jalur JSON subscription |
+| **v3.1** | 5 Des 2026 | Redesain besar STATISTIK + data realtime, semua kode dicek penuh |
+| **v3.0** | 5 Des 2026 | Token + Reset realtime 60 detik, mikrofon jalan, Token Gratis hanya persen, cookie duplikat dibersihkan, footer baru |
+| **v2.9** | 4 Des 2026 | Unggah file + telepon jalan, loading mulus seperti muse.ai asli |
+| **v2.8** | 4 Des 2026 | Baris LOGIN/UPTIME diganti RIWAYAT LOGIN (tanggal + jam:menit tanpa detik) |
+| **v2.7** | 4 Des 2026 | Deteksi token dari halaman Penggunaan (kata 'digunakan'), reset 'diatur ulang pada 11 Des', nilai lama yang salah tertimpa |
+| **v2.6** | 4 Des 2026 | Header STATISTIK berikon + kotak, penanda akun aktif lebih jelas, LOGIN/UPTIME horizontal realtime |
+| **v2.5** | 4 Des 2026 | % token = digunakan (bukan tersisa), reset hanya untuk Token Gratis |
+| **v2.4** | 4 Des 2026 | Judul STATISTIK rata tengah, bar limit = pemakaian, info reset token |
+| **v2.3** | 4 Des 2026 | Perbaiki layar hitam/error saat pindah akun, penanda `(aktif)` di toolbar |
+| **v2.2** | 4 Des 2026 | Token Gratis vs Token Tambahan dipisah, Total Token Tambahan, statistik berikon rata tengah |
+| **v2.1** | 4 Des 2026 | Mode gelap halaman web menetap, token per akun, fix sesi bocor |
+| **v2.0** | 4 Des 2026 | Logo Muse asli, edit nama profil, kartu Token Gratis |
+| **v1.9** | 3 Des 2026 | Avatar manual, tema di toolbar browser, seksi STATISTIK |
+| **v1.8** | 3 Des 2026 | Avatar akun otomatis |
+| **v1.7** | 3 Des 2026 | Background anime, retry otomatis saat DNS gagal |
+| **v1.6** | 3 Des 2026 | Perbaiki hapus akun |
+| **v1.5** | 3 Des 2026 | Profil tanpa batas, timer login, tema, HAPUS AKUN |
 
 </details>
 
