@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Muse_Multi-v3.1-4ADE80?style=for-the-badge&logo=android" alt="Muse Multi v3.1">
+  <img src="https://img.shields.io/badge/Muse_Multi-v3.2-4ADE80?style=for-the-badge&logo=android" alt="Muse Multi v3.2">
   <img src="https://img.shields.io/badge/Android-21%2B-3DDC84?style=for-the-badge&logo=android" alt="Android 21+">
   <img src="https://img.shields.io/badge/Target_SDK-28-2563EB?style=for-the-badge" alt="Target SDK 28">
   <a href="https://github.com/Wilykun/APK_MUSE/actions/workflows/build-apk.yml"><img src="https://github.com/Wilykun/APK_MUSE/actions/workflows/build-apk.yml/badge.svg" alt="Build APK"></a>
@@ -12,13 +12,13 @@
 <p align="center">Bukan aplikasi resmi Meta/Muse.</p>
 
 <p align="center">
-  <a href="https://github.com/Wilykun/APK_MUSE/releases/download/v3.1/Muse-Multi-v3.1-release.apk"><img src="https://img.shields.io/badge/Download-APK_v3.1-4ADE80?style=for-the-badge&logo=android" alt="Download APK v3.1"></a>
+  <a href="https://github.com/Wilykun/APK_MUSE/releases/download/v3.2/Muse-Multi-v3.2-release.apk"><img src="https://img.shields.io/badge/Download-APK_v3.2-4ADE80?style=for-the-badge&logo=android" alt="Download APK v3.2"></a>
   <a href="https://github.com/Wilykun/APK_MUSE/releases/latest"><img src="https://img.shields.io/badge/Releases-Lihat_Terbaru-2563EB?style=for-the-badge&logo=github" alt="Lihat Release Terbaru"></a>
 </p>
 
 <p align="center">
-  <b>Versi terbaru: v3.1</b> • Paket <code>com.wily.musemulti</code> • minSdk 21 • targetSdk 28 • ±392 KB<br>
-  SHA-256: <code>338bd1625a3a32c74c3d78f443721f310e6d2c4efbda42c62398eabd596c0346</code>
+  <b>Versi terbaru: v3.2</b> • Paket <code>com.wily.musemulti</code> • minSdk 21 • targetSdk 28 • ±404 KB<br>
+  SHA-256: <code>a84567ccaeca68ebd3b2a71536e493dbe40b77f16bc7273c89eca12cb99cec28</code>
 </p>
 
 ---
@@ -29,6 +29,7 @@
 - **Profil tanpa batas** — mulai dari 5 profil, tambah sebanyak yang kamu mau, nama profil bisa diedit, profil bisa dihapus
 - **Cookie tiap profil tersimpan terpisah**, lokal di HP — pindah akun tanpa logout-login ulang
 - **Deteksi login akurat** — dari halaman muse.ai + cookie sesi, bukan tebak-tebakan
+- **Token realtime mengikuti chat** — dibaca ulang habis balasan Muse selesai, langsung dari halaman Penggunaan + jalur JSON subscription (fallback halaman bila JSON tidak bisa)
 - **STATISTIK baru** — kartu dashboard modern: chip ikon bertint per box, sudut membulat, nilai lebih besar; data ikut berubah realtime
 - **Token + Reset realtime** — auto-refresh tiap 60 detik di halaman awal, per akun, tanpa buka browser
 - **Mikrofon jalan** — penjelasan izin dulu saat dipakai, tombol Buka Pengaturan bila ditolak permanen
@@ -50,7 +51,7 @@
 <details>
 <summary><b>Cara install</b></summary>
 
-1. Download APK v3.1 di atas
+1. Download APK v3.2 di atas
 2. Izinkan "Install dari sumber tak dikenal" di HP
 3. Ketuk APK → Install
 4. Update ke versi baru: install langsung menimpa versi lama, **login tidak hilang** (jangan uninstall dulu)
@@ -107,6 +108,7 @@ Ketuk tombol menu (☰) di kanan atas browser → **Pindah Akun** → pilih prof
 <details>
 <summary><b>Riwayat versi</b></summary>
 
+- **v3.2** — Token auto-detect realtime mengikuti chat, baca dari halaman Penggunaan + jalur JSON subscription
 - **v3.1** — Redesain besar STATISTIK + data realtime, semua kode dicek penuh
 - **v3.0** — Token + Reset realtime 60 detik, mikrofon jalan, Token Gratis hanya persen, cookie duplikat dibersihkan, footer baru
 - **v2.9** — Unggah file + telepon jalan, loading mulus seperti muse.ai asli
