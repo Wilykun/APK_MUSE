@@ -373,6 +373,13 @@ public class MainActivity extends Activity {
     private static final long TOKEN_REFRESH_SCAN_DELAY_MS = 1500;
     private static final int TOKEN_REFRESH_MAX_SCANS = 2;
     private int refreshScans = 0;
+    // v3.2: data token dianggap BASI bila lebih tua dari 15 detik —
+    // kembali dari chat langsung refresh sekali, jangan tunggu tick
+    // 60 detik (lihat isAnyTokenDataStale).
+    private static final long TOKEN_DATA_STALE_MS = 15000;
+    // v3.2: batas waktu SATU profil dalam satu siklus (semua kandidat
+    // URL) — watchdog tidak boleh menyeret satu profil berlama-lama.
+    private static final long REFRESH_PROFILE_MAX_MS = 45000;
     private final Runnable refreshTickRunnable = new Runnable() {
         @Override public void run() {
             startTokenRefreshCycle();
@@ -858,6 +865,8 @@ public class MainActivity extends Activity {
         // v3.0: refresh token + reset sekali bila sudah >60 detik sejak
         // refresh terakhir (atau belum pernah) — lalu tiap 60 detik
         // selama halaman awal tampil (lihat scheduleTokenRefresh).
+        // v3.2: kembali dari chat juga langsung refresh bila data token
+        // sudah lebih tua dari 15 detik (isAnyTokenDataStale).
         scheduleTokenRefresh();
     }
 
@@ -895,12 +904,24 @@ public class MainActivity extends Activity {
 
     // v3.0: status siklus refresh (field tambahan, lihat blok refresh
     // di atas — refreshForeground: true antara onResume dan onPause;
-    // refreshCurrentPid: profil yang sedang dipindai; refreshTriedHome:
-    // halaman beranda sudah dicoba sebagai cadangan untuk profil ini).
+    // refreshCurrentPid: profil yang sedang dipindai;
+    // refreshCandidates/refreshUrlIndex (v3.2): daftar URL yang dicoba
+    // untuk profil ini — settings dulu, lalu halaman terakhir, lalu
+    // beranda; refreshTabTried: tab Umum sudah dicoba diklik di
+    // kandidat settings ini; refreshProfileStartMs: awal pindai profil
+    // ini (batas 45 detik)).
     private boolean refreshForeground = false;
     private int refreshCurrentPid = -1;
-    private boolean refreshTriedHome = false;
+    private java.util.ArrayList<String> refreshCandidates =
+            new java.util.ArrayList<String>();
+    private int refreshUrlIndex = 0;
+    private boolean refreshTabTried = false;
+    private long refreshProfileStartMs = 0;
     private boolean refreshScanScheduled = false;
+    // v3.2: JSON subscription sudah dicoba untuk profil ini (sekali
+    // per profil — endpoint itu origin-level, tidak tergantung halaman
+    // yang dimuat; gagal -> fallback pindaian DOM di semua kandidat).
+    private boolean refreshJsonTried = false;
 
     /**
      * v3.0: AUTO-REFRESH TOKEN + RESET 60 DETIK di halaman awal
@@ -938,23 +959,66 @@ public class MainActivity extends Activity {
      *    ditangkap di callback) — tanggal reset 11 Des vs 7 Des
      *    TIDAK PERNAH tertukar antar akun.
      *  - Pemuatan/pindaian gagal atau tidak menemukan nilai = nilai
-     *    LAMA dipertahankan (tidak pernah angka palsu). Pindaian
-     *    memuat halaman terakhir profil dulu; bila halaman itu tidak
-     *    menampilkan indikator token, halaman beranda dicoba sekali
-     *    sebagai cadangan. Timeout per profil 15 detik (watchdog).
+     *    LAMA dipertahankan (tidak pernah angka palsu).
+     *
+     * v3.2 (permintaan Wily 6 Des 2026 ~21:16 WIB — token tidak
+     * bertambah walau sudah chat lama): PENYEBABNYA dari kode v3.0 —
+     * refresh memuat "halaman terakhir" (biasanya halaman chat) atau
+     * beranda, padahal seksi Penggunaan HANYA ADA di halaman Settings
+     * > Umum > Penggunaan, dan TOKEN_JS melewati elemen di dalam wadah
+     * chat/pesan — jadi pindaian hampir selalu kosong. Perbaikan:
+     *  - Tiap profil kini dicoba lewat DAFTAR KANDIDAT URL
+     *    (ProfileStats.refreshUrlCandidates): halaman Penggunaan dulu
+     *    (https://muse.ai/settings, /settings/general,
+     *    /settings/usage), lalu halaman terakhir, lalu beranda.
+     *    Pindaian kosong di halaman settings -> sekali per kandidat
+     *    coba klik tab "Umum" (USAGE_TAB_JS, WebView tersembunyi saja)
+     *    lalu pindai ulang; masih kosong -> kandidat berikut.
+     *  - Kembali ke halaman awal: bila data token ada profil login
+     *    yang lebih tua dari 15 detik (atau belum pernah ada),
+     *    siklus langsung jalan — jangan tunggu tick 60 detik
+     *    (isAnyTokenDataStale). Siklus 60 detik tetap sebagai fallback.
+     *  - Batas JUJUR: % itu bilangan bulat — pemakaian kecil mungkin
+     *    tidak menggeser %; angka "sisa ...M" Token Tambahan lebih
+     *    sensitif. Seberapa cepat angka di halaman Penggunaan berubah
+     *    sesudah balasan selesai tergantung server muse.ai — aplikasi
+     *    hanya bisa membaca ulang, bukan memaksa server. "Realtime"
+     *    di sini = beberapa detik sesudah balasan selesai.
      */
     private void scheduleTokenRefresh() {
         refreshForeground = true;
         refreshHandler.removeCallbacks(refreshTickRunnable);
         if (refreshLastTime == 0
                 || System.currentTimeMillis() - refreshLastTime
-                        >= TOKEN_REFRESH_INTERVAL_MS) {
+                        >= TOKEN_REFRESH_INTERVAL_MS
+                || isAnyTokenDataStale()) {
             startTokenRefreshCycle();
         } else {
             refreshHandler.postDelayed(refreshTickRunnable,
                     TOKEN_REFRESH_INTERVAL_MS
                             - (System.currentTimeMillis() - refreshLastTime));
         }
+    }
+
+    /** v3.2: true bila ada profil LOGIN yang data tokennya lebih tua
+     *  dari 15 detik (TOKEN_DATA_STALE_MS) atau belum pernah ada —
+     *  dipakai scheduleTokenRefresh supaya kembali dari chat langsung
+     *  refresh sekali (token baru dipakai saat chat, data lama sudah
+     *  basi). Profil yang tidak login dilewati. */
+    private boolean isAnyTokenDataStale() {
+        long now = System.currentTimeMillis();
+        for (int i = 1; i <= getProfileCount(); i++) {
+            SharedPreferences p = prefs(i);
+            if (!LoginStatus.isProfileLoggedIn(
+                    p.getString(KEY_COOKIES, ""),
+                    p.getBoolean(KEY_LOGIN_CONFIRMED, false))) {
+                continue;
+            }
+            long t = Math.max(p.getLong(KEY_TOKEN_TIME, 0),
+                    p.getLong(KEY_TOKEN_X_TIME, 0));
+            if (t == 0 || now - t > TOKEN_DATA_STALE_MS) return true;
+        }
+        return false;
     }
 
     /** Batalkan refresh (browser dibuka / activity dijeda / destroy).
@@ -1062,10 +1126,11 @@ public class MainActivity extends Activity {
     }
 
     /** Muat halaman satu profil di WebView tersembunyi: bersihkan
-     *  cookie -> pulihkan cookie profil itu -> muat halaman terakhir
-     *  profil (atau beranda bila belum ada). Tiap langkah cek flag
-     *  batal + nomor urutan; watchdog 15 detik lanjut ke profil
-     *  berikut bila halaman tidak kunjung selesai. */
+     *  cookie -> pulihkan cookie profil itu -> muat kandidat URL
+     *  pertama (halaman Penggunaan, lihat refreshUrlCandidates).
+     *  Tiap langkah cek flag batal + nomor urutan; watchdog 15 detik
+     *  lanjut ke kandidat berikut (atau profil berikut bila batas
+     *  45 detik per profil lewat). */
     private void loadRefreshProfile(final int pid) {
         if (refreshWebView == null) {
             processNextRefreshProfile();
@@ -1074,8 +1139,13 @@ public class MainActivity extends Activity {
         final int seq = ++refreshSeq;
         refreshCurrentPid = pid;
         refreshScanScheduled = false;
-        refreshTriedHome = false;
+        refreshTabTried = false;
+        refreshJsonTried = false;
         refreshScans = 0;
+        refreshProfileStartMs = System.currentTimeMillis();
+        refreshCandidates = ProfileStats.refreshUrlCandidates(
+                prefs(pid).getString(KEY_LAST_URL, ""), HOME_URL);
+        refreshUrlIndex = 0;
         clearCookiesOnly(new Runnable() {
             @Override public void run() {
                 if (refreshCancelled || seq != refreshSeq) {
@@ -1089,7 +1159,8 @@ public class MainActivity extends Activity {
                             return;
                         }
                         try {
-                            refreshWebView.loadUrl(refreshTargetUrl(pid));
+                            refreshWebView.loadUrl(
+                                    refreshCandidates.get(refreshUrlIndex));
                         } catch (Exception e) {
                             processNextRefreshProfile();
                             return;
@@ -1099,7 +1170,7 @@ public class MainActivity extends Activity {
                             @Override public void run() {
                                 if (refreshRunning && seq2 == refreshSeq
                                         && !refreshCancelled) {
-                                    processNextRefreshProfile();
+                                    onRefreshLoadTimeout();
                                 }
                             }
                         }, TOKEN_REFRESH_TIMEOUT_MS);
@@ -1109,21 +1180,52 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** URL yang dimuat untuk refresh profil: halaman terakhir yang
-     *  dibuka profil itu (bila pengguna pernah membuka halaman
-     *  Penggunaan, indikator token + reset ada di halaman itu) —
-     *  beranda bila belum ada. */
-    private String refreshTargetUrl(int pid) {
-        String last = prefs(pid).getString(KEY_LAST_URL, "");
-        if (last != null && !last.trim().isEmpty()) return last.trim();
-        return HOME_URL;
+    /** v3.2: pemuatan kandidat URL tak kunjung selesai (watchdog
+     *  15 detik) — lanjut ke kandidat berikut bila masih ada dan
+     *  batas 45 detik per profil belum lewat; kalau tidak, lanjut
+     *  profil berikut. */
+    private void onRefreshLoadTimeout() {
+        if (!refreshRunning || refreshCancelled) return;
+        if (refreshUrlIndex + 1 < refreshCandidates.size()
+                && System.currentTimeMillis() - refreshProfileStartMs
+                        < REFRESH_PROFILE_MAX_MS) {
+            loadNextRefreshCandidate();
+            return;
+        }
+        processNextRefreshProfile();
+    }
+
+    /** v3.2: muat kandidat URL berikut untuk profil yang sedang
+     *  dipindai (dipakai sesudah pindaian kosong maupun timeout) —
+     *  watchdog 15 detik dipasang ulang untuk kandidat ini. */
+    private void loadNextRefreshCandidate() {
+        refreshUrlIndex++;
+        refreshScans = 0;
+        refreshScanScheduled = false;
+        refreshTabTried = false;
+        final int seq = refreshSeq;
+        try {
+            refreshWebView.loadUrl(refreshCandidates.get(refreshUrlIndex));
+        } catch (Exception e) {
+            processNextRefreshProfile();
+            return;
+        }
+        refreshHandler.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (refreshRunning && seq == refreshSeq
+                        && !refreshCancelled) {
+                    onRefreshLoadTimeout();
+                }
+            }
+        }, TOKEN_REFRESH_TIMEOUT_MS);
     }
 
     /** Jalankan TOKEN_JS di WebView tersembunyi untuk profil ini.
      *  Hasil kosong -> pindai ulang sekali sesudah 3 detik (SPA
-     *  mungkin masih render); masih kosong -> coba halaman beranda
-     *  sekali sebagai cadangan; masih kosong -> lanjut profil
-     *  berikut (nilai lama dipertahankan). */
+     *  mungkin masih render); masih kosong di halaman settings ->
+     *  coba klik tab Umum sekali lalu pindai ulang; masih kosong ->
+     *  coba kandidat URL berikut; masih kosong di semua kandidat ->
+     *  lanjut profil berikut (nilai lama dipertahankan). */
     private void runRefreshScan(final int pid, final int seq) {
         if (refreshWebView == null) {
             processNextRefreshProfile();
@@ -1160,26 +1262,39 @@ public class MainActivity extends Activity {
                                 }, 3000);
                                 return;
                             }
-                            if (!refreshTriedHome
-                                    && !HOME_URL.equals(refreshTargetUrl(pid))) {
-                                refreshTriedHome = true;
+                            // v3.2: pindaian kosong di halaman settings —
+                            // sekali per kandidat, coba buka tab "Umum"
+                            // (seksi Penggunaan ada di tab itu), lalu
+                            // pindai ulang 2,5 detik kemudian.
+                            String cur = refreshUrlIndex
+                                    < refreshCandidates.size()
+                                    ? refreshCandidates.get(refreshUrlIndex)
+                                    : "";
+                            if (!refreshTabTried
+                                    && ProfileStats.isSettingsUrl(cur)) {
+                                refreshTabTried = true;
                                 refreshScans = 0;
-                                refreshScanScheduled = false;
                                 try {
-                                    refreshWebView.loadUrl(HOME_URL);
-                                } catch (Exception e) {
-                                    processNextRefreshProfile();
-                                    return;
+                                    refreshWebView.evaluateJavascript(
+                                            BrowserActivity.USAGE_TAB_JS,
+                                            null);
+                                } catch (Exception ignored) {
                                 }
-                                final int seq3 = seq;
+                                final int seq4 = seq;
                                 refreshHandler.postDelayed(new Runnable() {
                                     @Override public void run() {
-                                        if (refreshRunning && seq3 == refreshSeq
-                                                && !refreshCancelled) {
-                                            processNextRefreshProfile();
+                                        if (refreshRunning && !refreshCancelled
+                                                && seq4 == refreshSeq
+                                                && pid == refreshCurrentPid) {
+                                            runRefreshScan(pid, seq4);
                                         }
                                     }
-                                }, TOKEN_REFRESH_TIMEOUT_MS);
+                                }, 2500);
+                                return;
+                            }
+                            if (refreshUrlIndex + 1
+                                    < refreshCandidates.size()) {
+                                loadNextRefreshCandidate();
                                 return;
                             }
                             processNextRefreshProfile();
@@ -1269,6 +1384,111 @@ public class MainActivity extends Activity {
         return changed;
     }
 
+    /** v3.2: tulis hasil JSON subscription (ProfileStats.
+     *  parseSubscriptionJson) ke pref SATU profil — aturan tulis SAMA
+     *  dengan applyTokenScanResult: hanya nilai token; % Gratis saja
+     *  (jumlah gratis TIDAK PERNAH ditulis, jumlah lama dihapus bila
+     *  % ketemu); jenis yang tidak ketemu tidak menghapus data jenis
+     *  itu; reset TIDAK disentuh (tetap dari DOM "diatur ulang pada").
+     *  Dipakai MainActivity (refresh) dan BrowserActivity (baca
+     *  sesudah balasan chat). Kembalikan true bila ada nilai yang
+     *  BENAR-BENAR berubah. */
+    static boolean applySubscriptionJson(SharedPreferences p, long[] r) {
+        if (p == null || r == null || r.length < 3) return false;
+        SharedPreferences.Editor e = p.edit();
+        long now = System.currentTimeMillis();
+        boolean changed = false;
+        if (r[0] >= 0) {
+            if (p.getInt(KEY_TOKEN_PCT, -1) != (int) r[0]) changed = true;
+            e.putInt(KEY_TOKEN_PCT, (int) r[0]);
+            e.putLong(KEY_TOKEN_TIME, now);
+            if (p.contains(KEY_TOKEN_COUNT)) {
+                e.remove(KEY_TOKEN_COUNT);
+                changed = true;
+            }
+        }
+        if (r[1] >= 0 || r[2] >= 0) {
+            if (r[1] >= 0) {
+                if (p.getLong(KEY_TOKEN_X_COUNT, -1) != r[1]) changed = true;
+                e.putLong(KEY_TOKEN_X_COUNT, r[1]);
+            } else if (p.contains(KEY_TOKEN_X_COUNT)) {
+                e.remove(KEY_TOKEN_X_COUNT);
+                changed = true;
+            }
+            if (r[2] >= 0) {
+                if (p.getInt(KEY_TOKEN_X_PCT, -1) != (int) r[2]) changed = true;
+                e.putInt(KEY_TOKEN_X_PCT, (int) r[2]);
+            } else if (p.contains(KEY_TOKEN_X_PCT)) {
+                e.remove(KEY_TOKEN_X_PCT);
+                changed = true;
+            }
+            e.putLong(KEY_TOKEN_X_TIME, now);
+        }
+        e.apply();
+        return changed;
+    }
+
+    /** v3.2: coba baca JSON subscription (jalur deteksi kedua) di
+     *  WebView tersembunyi — sekali per profil, path dicoba urut
+     *  (SUBSCRIPTION_JSON_PATHS). JSON valid (ada % gratis dan/atau
+     *  topup) -> tulis + lanjut profil berikut (pindaian DOM tidak
+     *  perlu). Semua path gagal/kosong -> fallback runRefreshScan
+     *  (pindaian DOM di semua kandidat URL). */
+    private void runRefreshJson(final int pid, final int seq,
+            final int pathIdx) {
+        if (refreshWebView == null) {
+            processNextRefreshProfile();
+            return;
+        }
+        if (pathIdx >= ProfileStats.SUBSCRIPTION_JSON_PATHS.length) {
+            runRefreshScan(pid, seq);
+            return;
+        }
+        try {
+            refreshWebView.evaluateJavascript(
+                    BrowserActivity.subscriptionJsonJs(
+                            ProfileStats.SUBSCRIPTION_JSON_PATHS[pathIdx]),
+                    new ValueCallback<String>() {
+                        @Override public void onReceiveValue(String value) {
+                            if (!refreshRunning || refreshCancelled
+                                    || seq != refreshSeq
+                                    || pid != refreshCurrentPid) {
+                                finishTokenRefreshCycle();
+                                return;
+                            }
+                            String text = value == null ? ""
+                                    : AvatarPick.unescapeJsString(value);
+                            if (text.startsWith("SUBJSON|")) {
+                                long[] r = ProfileStats.parseSubscriptionJson(
+                                        text.substring(8));
+                                if (r[0] >= 0 || r[1] >= 0 || r[2] >= 0) {
+                                    boolean changed =
+                                            applySubscriptionJson(
+                                                    prefs(pid), r);
+                                    if (changed) buildProfileCards();
+                                    processNextRefreshProfile();
+                                    return;
+                                }
+                            }
+                            runRefreshJson(pid, seq, pathIdx + 1);
+                        }
+                    });
+        } catch (Exception e) {
+            runRefreshScan(pid, seq);
+        }
+    }
+
+    /** v3.2: pintu masuk pindaian sesudah halaman selesai dimuat —
+     *  JSON subscription dulu (sekali per profil), lalu pindaian DOM. */
+    private void runRefreshJsonOrScan(final int pid, final int seq) {
+        if (!refreshJsonTried) {
+            refreshJsonTried = true;
+            runRefreshJson(pid, seq, 0);
+        } else {
+            runRefreshScan(pid, seq);
+        }
+    }
+
     /** Buat WebView tersembunyi 1x1 INVISIBLE untuk refresh token —
      *  menempel ke rootFrame (bukan ke ScrollView) supaya tidak
      *  menggeser konten apa pun. Hanya JavaScript + DOM storage yang
@@ -1300,7 +1520,8 @@ public class MainActivity extends Activity {
                             if (refreshRunning && !refreshCancelled
                                     && seq == refreshSeq
                                     && pid == refreshCurrentPid) {
-                                runRefreshScan(pid, seq);
+                                // v3.2: JSON subscription dulu, lalu DOM.
+                                runRefreshJsonOrScan(pid, seq);
                             }
                         }
                     }, TOKEN_REFRESH_SCAN_DELAY_MS);

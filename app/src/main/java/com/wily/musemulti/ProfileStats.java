@@ -40,6 +40,130 @@ public final class ProfileStats {
     public static final long UNKNOWN_COUNT = -1;
     public static final int UNKNOWN_PCT = -1;
 
+    // v3.2: kandidat URL halaman Penggunaan (Settings > Umum >
+    // Penggunaan) — sumber data token satu-satunya. Bukti dari kode
+    // v3.0/v3.1: refresh 60 detik memuat "halaman terakhir" (biasanya
+    // halaman chat) atau beranda — seksi Penggunaan TIDAK ADA di dua
+    // halaman itu, dan TOKEN_JS melewati elemen di dalam wadah
+    // chat/pesan — jadi pindaian hampir selalu kosong dan nilai lama
+    // dipertahankan walau Wily sudah chat lama. Karena itu kandidat
+    // settings didahulukan; halaman terakhir + beranda hanya cadangan.
+    // TIDAK ADA API resmi gratis untuk kuota ini (riset GitHub 6 Des
+    // 2026: tidak ada kode APK Muse resmi; aiuse memakai token
+    // device-login Muse Code, bukan sesi web; useapi.net berbayar dan
+    // mengirim sesi ke pihak ketiga; wrapper otomasi dilarang) — jadi
+    // halaman Penggunaan tetap satu-satunya sumber, dibaca lokal.
+    public static final String[] USAGE_URL_CANDIDATES = {
+            "https://muse.ai/settings",
+            "https://muse.ai/settings/general",
+            "https://muse.ai/settings/usage"
+    };
+
+    /** v3.2: daftar URL yang dicoba untuk membaca token SATU profil,
+     *  urut: halaman Penggunaan dulu, lalu halaman terakhir profil
+     *  bila berbeda, lalu beranda. Tanpa duplikat; beranda selalu
+     *  terakhir. Murni Java — dites TestV32. */
+    public static java.util.ArrayList<String> refreshUrlCandidates(
+            String lastUrl, String homeUrl) {
+        java.util.ArrayList<String> out = new java.util.ArrayList<String>();
+        for (String u : USAGE_URL_CANDIDATES) {
+            if (!out.contains(u)) out.add(u);
+        }
+        if (lastUrl != null) {
+            String last = lastUrl.trim();
+            if (!last.isEmpty() && !out.contains(last)
+                    && !last.equals(homeUrl)) {
+                out.add(last);
+            }
+        }
+        if (homeUrl != null && !homeUrl.trim().isEmpty()
+                && !out.contains(homeUrl)) {
+            out.add(homeUrl);
+        }
+        return out;
+    }
+
+    /** v3.2: true bila URL ini halaman settings muse.ai (persis
+     *  /settings atau di bawahnya — bukan sekadar berawalan sama). */
+    public static boolean isSettingsUrl(String url) {
+        if (url == null) return false;
+        String u = url.trim();
+        for (String base : new String[]{"https://muse.ai/settings",
+                "https://www.muse.ai/settings"}) {
+            if (u.equals(base)) return true;
+            if (u.startsWith(base + "/") || u.startsWith(base + "?")
+                    || u.startsWith(base + "#")) return true;
+        }
+        return false;
+    }
+
+    // v3.2: JALUR DETEKSI KEDUA — JSON subscription aplikasi resmi
+    // (temuan GitHub 6 Des 2026: repo csr0403p-bit/muse-aura-reverse,
+    // decompile jadx com.facebook.aura v16.0.0.11.159): endpoint
+    // GET /hatch/subscription?include=agreement,offers, respons
+    // ViewerSubscriptionResponseJson (usage.percent_used,
+    // quota_status, state; topup_balance, topup_total, ...).
+    // PERINGATAN: auth aplikasi Android (gateway + VM token) TIDAK
+    // SAMA dengan sesi web — apakah sesi web muse.ai bisa memanggil
+    // path ini BELUM terverifikasi. Karena itu jalur ini HANYA dicoba
+    // dari WebView tersembunyi dengan cookie sesi profil itu sendiri
+    // (origin muse.ai saja, credentials include) dan HANYA dipakai
+    // bila responsnya JSON valid; gagal/kosong -> fallback ke pindaian
+    // DOM (TOKEN_JS) seperti biasa. Tidak pernah angka palsu.
+    public static final String[] SUBSCRIPTION_JSON_PATHS = {
+            "/hatch/subscription?include=agreement,offers",
+            "/api/hatch/subscription?include=agreement,offers"
+    };
+
+    /** v3.2: urai JSON ViewerSubscriptionResponse mentah -> long[]
+     *  { freePct, extraCount, extraPct } (-1 = tidak diketahui).
+     *  freePct = usage.percent_used (0-100); extraCount =
+     *  topup_balance (sisa token tambahan) — hanya bila topup_total
+     *  > 0 (ada topup); extraPct = % tambahan yang sudah dipakai =
+     *  (total - sisa) / total. Bukan JSON (HTML/error) atau kunci
+     *  tidak ada -> semua -1. */
+    public static long[] parseSubscriptionJson(String raw) {
+        long[] out = new long[]{-1, -1, -1};
+        if (raw == null) return out;
+        String s = raw.trim();
+        // 123 = kode karakter kurung kurawal buka (ditulis angka
+        // supaya tidak ada literal kurung di string).
+        if (s.isEmpty() || s.charAt(0) != 123) return out;
+        long pct = parseJsonLong(s, "percent_used");
+        if (pct >= 0 && pct <= 100) out[0] = pct;
+        long bal = parseJsonLong(s, "topup_balance");
+        long tot = parseJsonLong(s, "topup_total");
+        if (tot > 0 && bal >= 0 && bal <= tot) {
+            out[1] = bal;
+            out[2] = Math.round(100.0 * (tot - bal) / tot);
+        }
+        return out;
+    }
+
+    /** v3.2: cari angka bulat sesudah "key": di JSON mentah (tanpa
+     *  org.json — kelas ini murni Java, dites standalone). -1 bila
+     *  kunci tidak ada / nilainya bukan angka. */
+    private static long parseJsonLong(String s, String key) {
+        String pat = "\"" + key + "\"";
+        int i = s.indexOf(pat);
+        if (i < 0) return -1;
+        int c = s.indexOf(':', i + pat.length());
+        if (c < 0) return -1;
+        int j = c + 1;
+        while (j < s.length()
+                && (s.charAt(j) == ' ' || s.charAt(j) == '\t')) j++;
+        int k = j;
+        if (k < s.length() && s.charAt(k) == '-') k++;
+        while (k < s.length()
+                && s.charAt(k) >= '0' && s.charAt(k) <= '9') k++;
+        if (k == j || (k == j + 1 && s.charAt(j) == '-')) return -1;
+        try {
+            return Long.parseLong(s.substring(j, k));
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
     /** Panjang maksimal nama profil (karakter). */
     public static final int MAX_NAME_LEN = 24;
 

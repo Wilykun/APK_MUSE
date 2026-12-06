@@ -25,6 +25,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -568,6 +569,41 @@ public class BrowserActivity extends Activity {
             + "return ''+'|'+(fp>=0?String(fp):'')+'|'+bestRF+'|'+(xc>=0?String(xc):'')+'|'+(xp>=0?String(xp):'')+'|'+bestRX;"
             + "})()";
             // TOKEN_JS_END
+    // v3.2: BUKA TAB "UMUM" di halaman settings (WebView TERSEMBUNYI
+    // saja — tidak pernah di WebView terlihat). Seksi Penggunaan ada di
+    // tab Umum; bila halaman settings terbuka di tab lain, klik ini
+    // yang memindahkannya. Hanya mengeklik elemen yang teksnya PERSIS
+    // "Umum"/"General" dan berperan sebagai tab/tombol — tidak pernah
+    // mengeklik apa pun di halaman chat, tidak pernah mengetik atau
+    // mengirim pesan. Mengembalikan '1' bila ada yang diklik, '0'
+    // bila tidak ada. (Penanda tes Node: USAGE_TAB_JS_BEGIN/END)
+    static final String USAGE_TAB_JS =
+            // USAGE_TAB_JS_BEGIN
+            "(function(){var els=document.querySelectorAll('button,[role=\"tab\"],[role=\"button\"],a');"
+            + "for(var i=0;i<els.length;i++){var t=(els[i].textContent||'').trim().toLowerCase();"
+            + "if(t==='umum'||t==='general'){try{els[i].click();return '1';}catch(e){}}}"
+            + "return '0';})()";
+            // USAGE_TAB_JS_END
+    // v3.2: FETCH JSON SUBSCRIPTION (jalur deteksi kedua — endpoint
+    // aplikasi resmi dari decompile muse-aura-reverse). Dijalankan di
+    // WebView TERSEMBUNYI yang sudah memuat halaman muse.ai, jadi
+    // fetch memakai origin + cookie sesi profil itu sendiri
+    // (credentials:'include') — TIDAK PERNAH ke host lain (path
+    // relatif saja, tanpa https://). Mengembalikan 'SUBJSON|' + isi
+    // respons bila HTTP 200, 'SUBJSON_FAIL' bila gagal/timeout 8 detik
+    // (Promise.race — fetch yang menggantung tidak menahan callback).
+    // (Penanda tes Node: SUBSCRIPTION_JSON_JS_BEGIN/END)
+    static String subscriptionJsonJs(String path) {
+        // SUBSCRIPTION_JSON_JS_BEGIN
+        String p = path == null ? "" : path.replace("'", "");
+        return "(function(){var t=new Promise(function(res){setTimeout(function(){res('SUBJSON_FAIL');},8000);});"
+                + "var f=fetch('" + p + "',{credentials:'include'})"
+                + ".then(function(r){if(!r.ok)throw 0;return r.text();})"
+                + ".then(function(x){return 'SUBJSON|'+x;})"
+                + ".catch(function(){return 'SUBJSON_FAIL';});"
+                + "return Promise.race([t,f]);})()";
+        // SUBSCRIPTION_JSON_JS_END
+    }
     // v2.0: IKON SITUS MUSE — cari <link rel=icon> / apple-touch-icon
     // di halaman yang dimuat, kembalikan href absolut terbaik:
     // apple-touch-icon diutamakan (+3, biasanya PNG besar), sizes
@@ -871,14 +907,93 @@ public class BrowserActivity extends Activity {
                     prefs(profileId).getString(MainActivity.KEY_COOKIES, ""),
                     prefs(profileId).getBoolean(MainActivity.KEY_LOGIN_CONFIRMED, false))) {
                 fetchTokenUsage();
+                injectChatWatch();
                 tokenPeriodicHandler.postDelayed(tokenPeriodicRunnable, 5000);
             }
         }
     };
 
+    // v3.2: PENGAWAS BALASAN CHAT (event-driven — inti v3.2).
+    // MutationObserver pada SELURUH body: HANYA menghitung simpul DOM
+    // yang DITAMBAH (addedNodes.length) — TIDAK PERNAH membaca isi
+    // (tanpa textContent/innerText/innerHTML, tanpa isi pesan/chat).
+    // Bila 4 detik tidak ada simpul baru sesudah ada aktivitas,
+    // balasan asisten dianggap SELESAI lalu bridge dipanggil TANPA
+    // argumen (hanya sinyal "selesai", tanpa data apa pun). Balasan
+    // yang masih mengetik/streaming terus menambah simpul, jadi tidak
+    // memicu sinyal. Guard window.__mmChatWatch: injeksi berulang aman
+    // (dipanggil tiap tick periodik karena navigasi SPA tidak selalu
+    // memicu onPageFinished). (Penanda tes Node: CHAT_WATCH_JS_BEGIN/END)
+    private static final String CHAT_WATCH_JS =
+            // CHAT_WATCH_JS_BEGIN
+            "(function(){if(window.__mmChatWatch)return;window.__mmChatWatch=true;"
+            + "if(!document.body)return;"
+            + "var lastAdd=0,reported=false;"
+            + "try{new MutationObserver(function(muts){for(var i=0;i<muts.length;i++){"
+            + "if(muts[i].addedNodes&&muts[i].addedNodes.length>0){lastAdd=Date.now();reported=false;break;}}})"
+            + ".observe(document.body,{childList:true,subtree:true});}catch(e){}"
+            + "setInterval(function(){if(lastAdd>0&&!reported&&Date.now()-lastAdd>4000){reported=true;"
+            + "try{if(window.MuseMultiBridge)window.MuseMultiBridge.onReplySettled();}catch(e){}}},1000);})()";
+            // CHAT_WATCH_JS_END
+
+    /** v3.2: jembatan JS -> Java untuk pengawas balasan chat. Hanya
+     *  satu metode TANPA argumen (sinyal "balasan selesai", tanpa data)
+     *  — dipanggil di thread WebView, jadi diteruskan ke UI thread
+     *  lewat chatWatchHandler. */
+    private static class ChatWatchBridge {
+        private final java.lang.ref.WeakReference<BrowserActivity> ref;
+        ChatWatchBridge(BrowserActivity a) {
+            ref = new java.lang.ref.WeakReference<>(a);
+        }
+        @JavascriptInterface
+        public void onReplySettled() {
+            final BrowserActivity a = ref.get();
+            if (a == null) return;
+            a.chatWatchHandler.post(new Runnable() {
+                @Override public void run() {
+                    a.onChatReplySettled();
+                }
+            });
+        }
+    }
+
+    // v3.2: baca token dari halaman Penggunaan di WebView TERSEMBUNYI
+    // sesudah balasan chat selesai (cookie sama dengan WebView
+    // terlihat — CookieManager itu singleton proses — jadi TIDAK ADA
+    // clear/restore cookie di sini; WebView terlihat TIDAK PERNAH
+    // dinavigasi ke settings). Throttle: paling cepat 30 detik antar
+    // baca-ulang (satu per balasan selesai + debounce 4 detik di JS).
+    private android.os.Handler chatWatchHandler = new android.os.Handler();
+    private android.os.Handler usageReadHandler = new android.os.Handler();
+    private WebView usageWebView;
+    private boolean usageReading = false;
+    private int usageUrlIndex = 0;
+    private int usageScans = 0;
+    private boolean usageTabTried = false;
+    private boolean usageScanScheduled = false;
+    // v3.2: JSON subscription sudah dicoba untuk baca ini (sekali per
+    // baca — endpoint itu origin-level; gagal -> fallback pindaian DOM).
+    private boolean usageJsonTried = false;
+    private long lastChatTokenRead = 0;
+    private static final long CHAT_TOKEN_READ_MIN_GAP_MS = 30000;
+    private static final long USAGE_READ_TIMEOUT_MS = 15000;
+    private static final long USAGE_READ_SCAN_DELAY_MS = 1500;
+    private static final int USAGE_READ_MAX_SCANS = 2;
+
     private void startTokenPeriodicScan() {
         tokenPeriodicHandler.removeCallbacks(tokenPeriodicRunnable);
         tokenPeriodicHandler.postDelayed(tokenPeriodicRunnable, 5000);
+    }
+
+    /** v3.2: pasang pengawas balasan chat di WebView terlihat
+     *  (idempotent — guard di JS; dipanggil tiap tick periodik karena
+     *  navigasi SPA tidak selalu memicu onPageFinished). */
+    private void injectChatWatch() {
+        if (webView == null || isFinishing() || isDestroyed()) return;
+        try {
+            webView.evaluateJavascript(CHAT_WATCH_JS, null);
+        } catch (Exception ignored) {
+        }
     }
 
     private void stopTokenPeriodicScan() {
@@ -1078,6 +1193,12 @@ public class BrowserActivity extends Activity {
         col.addView(toolbarLine);
 
         webView = new WebView(this);
+        // v3.2: jembatan pengawas balasan chat (sinyal saja, tanpa data).
+        try {
+            webView.addJavascriptInterface(new ChatWatchBridge(this),
+                    "MuseMultiBridge");
+        } catch (Exception ignored) {
+        }
         webView.setBackgroundColor(BG);
         webView.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -2779,42 +2900,340 @@ public class BrowserActivity extends Activity {
             @Override public void onReceiveValue(String value) {
                 tokenFetching = false;
                 if (value == null) return;
-                long[] r = ProfileStats.parseTokenResult2(value);
-                String fr = ProfileStats.parseTokenReset(value, false);
-                String xr = ProfileStats.parseTokenReset(value, true);
-                if (r[0] < 0 && r[1] < 0 && r[2] < 0 && r[3] < 0
-                        && fr.isEmpty() && xr.isEmpty()) return;
-                SharedPreferences.Editor e = prefs(pid).edit();
-                long now = System.currentTimeMillis();
-                // Token Gratis (kolom 0-1): hanya bila jenis ini ketemu.
-                // v3.0 (BUG B): detektor TIDAK LAGI mengembalikan jumlah
-                // gratis (r[0] selalu -1) — bila pindaian ini menemukan
-                // % gratis, jumlah gratis lama (mis. "20B" liar) DIHAPUS
-                // dari penyimpanan (cabang else di bawah). Kartu tidak
-                // pernah lagi menampilkan jumlah gratis.
-                if (r[0] >= 0 || r[1] >= 0) {
-                    if (r[0] >= 0) e.putLong(MainActivity.KEY_TOKEN_COUNT, r[0]);
-                    else e.remove(MainActivity.KEY_TOKEN_COUNT);
-                    if (r[1] >= 0) e.putInt(MainActivity.KEY_TOKEN_PCT, (int) r[1]);
-                    else e.remove(MainActivity.KEY_TOKEN_PCT);
-                    e.putLong(MainActivity.KEY_TOKEN_TIME, now);
-                }
-                // v2.4: INFO RESET gratis — hanya ditimpa bila pindaian
-                // ini menemukannya (lihat javadoc di atas).
-                if (!fr.isEmpty()) e.putString(MainActivity.KEY_TOKEN_RESET, fr);
-                // Token Tambahan (kolom 2-3): hanya bila jenis ini ketemu.
-                if (r[2] >= 0 || r[3] >= 0) {
-                    if (r[2] >= 0) e.putLong(MainActivity.KEY_TOKEN_X_COUNT, r[2]);
-                    else e.remove(MainActivity.KEY_TOKEN_X_COUNT);
-                    if (r[3] >= 0) e.putInt(MainActivity.KEY_TOKEN_X_PCT, (int) r[3]);
-                    else e.remove(MainActivity.KEY_TOKEN_X_PCT);
-                    e.putLong(MainActivity.KEY_TOKEN_X_TIME, now);
-                }
-                // v2.4: INFO RESET tambahan — sama seperti gratis.
-                if (!xr.isEmpty()) e.putString(MainActivity.KEY_TOKEN_X_RESET, xr);
-                e.apply();
+                storeTokenScanResult(pid, value);
             }
         });
+    }
+
+    /** v3.2: tulis hasil pindaian TOKEN_JS ke pref SATU profil —
+     *  aturan tulis SAMA untuk pindaian WebView terlihat
+     *  (fetchTokenUsage) maupun WebView tersembunyi (baca sesudah
+     *  balasan chat): hanya nilai token (jumlah/%/reset); jenis yang
+     *  tidak ketemu tidak menghapus data jenis itu; di dalam satu
+     *  jenis, nilai yang hilang menghapus pasangan lamanya; jumlah
+     *  Token Gratis TIDAK PERNAH ditulis (kolom FC selalu kosong —
+     *  bila % gratis ketemu, jumlah gratis lama dihapus); reset hanya
+     *  ditimpa bila pindaian menemukannya. */
+    private void storeTokenScanResult(int pid, String value) {
+        if (value == null) return;
+        long[] r = ProfileStats.parseTokenResult2(value);
+        String fr = ProfileStats.parseTokenReset(value, false);
+        String xr = ProfileStats.parseTokenReset(value, true);
+        if (r[0] < 0 && r[1] < 0 && r[2] < 0 && r[3] < 0
+                && fr.isEmpty() && xr.isEmpty()) return;
+        SharedPreferences.Editor e = prefs(pid).edit();
+        long now = System.currentTimeMillis();
+        // Token Gratis (kolom 0-1): hanya bila jenis ini ketemu.
+        // v3.0 (BUG B): detektor TIDAK LAGI mengembalikan jumlah
+        // gratis (r[0] selalu -1) — bila pindaian ini menemukan
+        // % gratis, jumlah gratis lama (mis. "20B" liar) DIHAPUS
+        // dari penyimpanan (cabang else di bawah). Kartu tidak
+        // pernah lagi menampilkan jumlah gratis.
+        if (r[0] >= 0 || r[1] >= 0) {
+            if (r[0] >= 0) e.putLong(MainActivity.KEY_TOKEN_COUNT, r[0]);
+            else e.remove(MainActivity.KEY_TOKEN_COUNT);
+            if (r[1] >= 0) e.putInt(MainActivity.KEY_TOKEN_PCT, (int) r[1]);
+            else e.remove(MainActivity.KEY_TOKEN_PCT);
+            e.putLong(MainActivity.KEY_TOKEN_TIME, now);
+        }
+        // v2.4: INFO RESET gratis — hanya ditimpa bila pindaian
+        // ini menemukannya (lihat javadoc di atas).
+        if (!fr.isEmpty()) e.putString(MainActivity.KEY_TOKEN_RESET, fr);
+        // Token Tambahan (kolom 2-3): hanya bila jenis ini ketemu.
+        if (r[2] >= 0 || r[3] >= 0) {
+            if (r[2] >= 0) e.putLong(MainActivity.KEY_TOKEN_X_COUNT, r[2]);
+            else e.remove(MainActivity.KEY_TOKEN_X_COUNT);
+            if (r[3] >= 0) e.putInt(MainActivity.KEY_TOKEN_X_PCT, (int) r[3]);
+            else e.remove(MainActivity.KEY_TOKEN_X_PCT);
+            e.putLong(MainActivity.KEY_TOKEN_X_TIME, now);
+        }
+        // v2.4: INFO RESET tambahan — sama seperti gratis.
+        if (!xr.isEmpty()) e.putString(MainActivity.KEY_TOKEN_X_RESET, xr);
+        e.apply();
+    }
+
+    /** v3.2: balasan asisten SELESAI (sinyal dari CHAT_WATCH_JS —
+     *  tanpa isi chat). Baca ulang token dari halaman Penggunaan di
+     *  WebView tersembunyi — throttle 30 detik, satu baca-ulang per
+     *  balasan selesai. Berjalan di UI thread (via chatWatchHandler).
+     *  BATAS JUJUR: seberapa cepat angka di halaman Penggunaan berubah
+     *  sesudah balasan selesai tergantung server muse.ai — aplikasi
+     *  hanya bisa membaca ulang, bukan memaksa server. */
+    private void onChatReplySettled() {
+        if (webView == null || isFinishing() || isDestroyed()) return;
+        if (usageReading) return;
+        long now = System.currentTimeMillis();
+        if (now - lastChatTokenRead < CHAT_TOKEN_READ_MIN_GAP_MS) return;
+        if (!LoginStatus.isProfileLoggedIn(
+                prefs(profileId).getString(MainActivity.KEY_COOKIES, ""),
+                prefs(profileId).getBoolean(MainActivity.KEY_LOGIN_CONFIRMED, false))) {
+            return;
+        }
+        lastChatTokenRead = now;
+        readUsageInHiddenWebView();
+    }
+
+    /** v3.2: mulai baca token dari halaman Penggunaan (WebView
+     *  tersembunyi 1x1 INVISIBLE — cookie sesi SAMA dengan WebView
+     *  terlihat, jadi tidak ada clear/restore; chat yang sedang jalan
+     *  tidak terganggu; WebView terlihat TIDAK PERNAH dinavigasi ke
+     *  settings). Kandidat URL sama dengan MainActivity (settings
+     *  dulu, lalu halaman terakhir, lalu beranda). */
+    private void readUsageInHiddenWebView() {
+        if (usageReading || isFinishing() || isDestroyed()) return;
+        ensureUsageWebView();
+        if (usageWebView == null) return;
+        usageReading = true;
+        usageUrlIndex = 0;
+        usageScans = 0;
+        usageTabTried = false;
+        usageJsonTried = false;
+        usageScanScheduled = false;
+        loadUsageCandidate();
+    }
+
+    /** v3.2: muat kandidat URL saat ini untuk baca token tersembunyi;
+     *  watchdog 15 detik lanjut ke kandidat berikut bila halaman
+     *  tak kunjung selesai. */
+    private void loadUsageCandidate() {
+        if (usageWebView == null || !usageReading) return;
+        java.util.ArrayList<String> cands =
+                ProfileStats.refreshUrlCandidates(
+                        prefs(profileId).getString(
+                                MainActivity.KEY_LAST_URL, ""),
+                        MainActivity.HOME_URL);
+        if (usageUrlIndex >= cands.size()) {
+            finishUsageRead();
+            return;
+        }
+        try {
+            usageWebView.loadUrl(cands.get(usageUrlIndex));
+        } catch (Exception e) {
+            advanceUsageCandidate();
+            return;
+        }
+        usageReadHandler.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (usageReading && usageWebView != null
+                        && !isFinishing() && !isDestroyed()) {
+                    advanceUsageCandidate();
+                }
+            }
+        }, USAGE_READ_TIMEOUT_MS);
+    }
+
+    /** v3.2: buat WebView tersembunyi untuk baca token (1x1 INVISIBLE,
+     *  menempel ke root — bukan ke WebView terlihat). onPageFinished
+     *  menjadwalkan pindaian 1,5 detik sesudah halaman selesai;
+     *  onReceivedError (frame utama) langsung lanjut kandidat
+     *  berikut. TIDAK PERNAH menyimpan URL-nya sebagai KEY_LAST_URL
+     *  (itu hanya ditulis onPageFinished WebView terlihat). */
+    private void ensureUsageWebView() {
+        if (usageWebView != null) return;
+        try {
+            WebView wv = new WebView(this);
+            wv.setVisibility(View.INVISIBLE);
+            WebSettings s = wv.getSettings();
+            s.setJavaScriptEnabled(true);
+            s.setDomStorageEnabled(true);
+            s.setCacheMode(WebSettings.LOAD_DEFAULT);
+            s.setAllowFileAccess(false);
+            s.setAllowContentAccess(false);
+            s.setMediaPlaybackRequiresUserGesture(true);
+            wv.setWebViewClient(new WebViewClient() {
+                @Override
+                public void onPageFinished(WebView view, String url) {
+                    if (!usageReading || usageScanScheduled) return;
+                    usageScanScheduled = true;
+                    final int idx = usageUrlIndex;
+                    usageReadHandler.postDelayed(new Runnable() {
+                        @Override public void run() {
+                            if (usageReading && usageWebView != null
+                                    && !isFinishing() && !isDestroyed()
+                                    && idx == usageUrlIndex) {
+                                // v3.2: JSON subscription dulu, lalu DOM.
+                                runUsageJsonOrScan(idx);
+                            }
+                        }
+                    }, USAGE_READ_SCAN_DELAY_MS);
+                }
+
+                @Override
+                public void onReceivedError(WebView view,
+                        android.webkit.WebResourceRequest request,
+                        android.webkit.WebResourceError error) {
+                    if (!usageReading) return;
+                    if (request != null && !request.isForMainFrame()) return;
+                    advanceUsageCandidate();
+                }
+
+                @SuppressWarnings("deprecation")
+                @Override
+                public void onReceivedError(WebView view, int errorCode,
+                        String description, String failingUrl) {
+                    if (!usageReading) return;
+                    advanceUsageCandidate();
+                }
+            });
+            if (root != null) {
+                root.addView(wv, new FrameLayout.LayoutParams(1, 1));
+            }
+            usageWebView = wv;
+        } catch (Exception ignored) {
+            usageWebView = null;
+        }
+    }
+
+    /** v3.2: pintu masuk baca token tersembunyi sesudah halaman
+     *  selesai dimuat — JSON subscription dulu (sekali per baca),
+     *  lalu pindaian DOM. */
+    private void runUsageJsonOrScan(final int idx) {
+        if (!usageJsonTried) {
+            usageJsonTried = true;
+            runUsageJson(idx, 0);
+        } else {
+            runUsageScan(idx);
+        }
+    }
+
+    /** v3.2: coba baca JSON subscription (jalur deteksi kedua) di
+     *  WebView tersembunyi — path dicoba urut. JSON valid -> tulis
+     *  (aturan sama dengan DOM) + selesai. Semua path gagal/kosong
+     *  -> fallback runUsageScan (pindaian DOM di kandidat ini).
+     *  idx mengunci kandidat saat penjadwalan — callback basi dari
+     *  kandidat lama diabaikan. */
+    private void runUsageJson(final int idx, final int pathIdx) {
+        if (usageWebView == null || !usageReading) return;
+        if (pathIdx >= ProfileStats.SUBSCRIPTION_JSON_PATHS.length) {
+            runUsageScan(idx);
+            return;
+        }
+        try {
+            usageWebView.evaluateJavascript(
+                    subscriptionJsonJs(
+                            ProfileStats.SUBSCRIPTION_JSON_PATHS[pathIdx]),
+                    new ValueCallback<String>() {
+                        @Override public void onReceiveValue(String value) {
+                            if (!usageReading || idx != usageUrlIndex) return;
+                            String text = value == null ? ""
+                                    : AvatarPick.unescapeJsString(value);
+                            if (text.startsWith("SUBJSON|")) {
+                                long[] r = ProfileStats.parseSubscriptionJson(
+                                        text.substring(8));
+                                if (r[0] >= 0 || r[1] >= 0 || r[2] >= 0) {
+                                    MainActivity.applySubscriptionJson(
+                                            prefs(profileId), r);
+                                    finishUsageRead();
+                                    return;
+                                }
+                            }
+                            runUsageJson(idx, pathIdx + 1);
+                        }
+                    });
+        } catch (Exception e) {
+            runUsageScan(idx);
+        }
+    }
+
+    /** v3.2: jalankan TOKEN_JS di WebView tersembunyi untuk kandidat
+     *  URL ini. Kosong -> pindai ulang sekali sesudah 3 detik; masih
+     *  kosong di halaman settings -> coba klik tab Umum sekali lalu
+     *  pindai ulang; masih kosong -> kandidat berikut; tidak ada lagi
+     *  -> selesai (nilai lama dipertahankan, tidak pernah angka palsu).
+     *  idx mengunci kandidat saat penjadwalan — callback basi dari
+     *  kandidat lama diabaikan. */
+    private void runUsageScan(final int idx) {
+        if (usageWebView == null || !usageReading) return;
+        try {
+            usageWebView.evaluateJavascript(TOKEN_JS,
+                    new ValueCallback<String>() {
+                        @Override public void onReceiveValue(String value) {
+                            if (!usageReading || idx != usageUrlIndex) return;
+                            if (value != null && !isUsageScanEmpty(value)) {
+                                storeTokenScanResult(profileId, value);
+                                finishUsageRead();
+                                return;
+                            }
+                            usageScans++;
+                            if (usageScans < USAGE_READ_MAX_SCANS) {
+                                usageReadHandler.postDelayed(new Runnable() {
+                                    @Override public void run() {
+                                        if (usageReading && usageWebView != null
+                                                && !isFinishing()
+                                                && !isDestroyed()
+                                                && idx == usageUrlIndex) {
+                                            runUsageScan(idx);
+                                        }
+                                    }
+                                }, 3000);
+                                return;
+                            }
+                            java.util.ArrayList<String> cands =
+                                    ProfileStats.refreshUrlCandidates(
+                                            prefs(profileId).getString(
+                                                    MainActivity.KEY_LAST_URL, ""),
+                                            MainActivity.HOME_URL);
+                            String cur = idx < cands.size()
+                                    ? cands.get(idx) : "";
+                            if (!usageTabTried
+                                    && ProfileStats.isSettingsUrl(cur)) {
+                                usageTabTried = true;
+                                usageScans = 0;
+                                try {
+                                    usageWebView.evaluateJavascript(
+                                            USAGE_TAB_JS, null);
+                                } catch (Exception ignored) {
+                                }
+                                usageReadHandler.postDelayed(new Runnable() {
+                                    @Override public void run() {
+                                        if (usageReading && usageWebView != null
+                                                && !isFinishing()
+                                                && !isDestroyed()
+                                                && idx == usageUrlIndex) {
+                                            runUsageScan(idx);
+                                        }
+                                    }
+                                }, 2500);
+                                return;
+                            }
+                            advanceUsageCandidate();
+                        }
+                    });
+        } catch (Exception e) {
+            advanceUsageCandidate();
+        }
+    }
+
+    /** v3.2: true bila pindaian TOKEN_JS tidak menemukan satu pun
+     *  nilai — aturan sama seperti isTokenScanEmpty di MainActivity. */
+    private boolean isUsageScanEmpty(String value) {
+        if (value == null) return true;
+        long[] r = ProfileStats.parseTokenResult2(value);
+        if (r[1] >= 0 || r[2] >= 0 || r[3] >= 0) return false;
+        String fr = ProfileStats.parseTokenReset(value, false);
+        String xr = ProfileStats.parseTokenReset(value, true);
+        return fr.isEmpty() && xr.isEmpty();
+    }
+
+    /** v3.2: lanjut ke kandidat URL berikut (atau selesai bila habis). */
+    private void advanceUsageCandidate() {
+        if (!usageReading) return;
+        usageUrlIndex++;
+        usageScans = 0;
+        usageScanScheduled = false;
+        usageTabTried = false;
+        loadUsageCandidate();
+    }
+
+    /** v3.2: akhiri baca token (berhasil/gagal/batal) — hentikan
+     *  pemuatan, buang callback tertunda. Nilai lama dipertahankan
+     *  bila tidak ada hasil. */
+    private void finishUsageRead() {
+        usageReading = false;
+        usageReadHandler.removeCallbacksAndMessages(null);
+        if (usageWebView != null) {
+            try { usageWebView.stopLoading(); } catch (Exception ignored) {}
+        }
     }
 
     /**
@@ -3644,6 +4063,14 @@ public class BrowserActivity extends Activity {
         // sesudah activity hancur); callback chooser yang tertunda
         // dijawab batal supaya WebView tidak menggantung.
         loadingHandler.removeCallbacksAndMessages(null);
+        // v3.2: batalkan baca token tersembunyi + hancurkan WebView-nya.
+        chatWatchHandler.removeCallbacksAndMessages(null);
+        usageReadHandler.removeCallbacksAndMessages(null);
+        usageReading = false;
+        if (usageWebView != null) {
+            usageWebView.destroy();
+            usageWebView = null;
+        }
         pendingPermissionRequest = null;
         pendingChooserParams = null;
         if (fileChooserCallback != null) {
