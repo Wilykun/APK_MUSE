@@ -184,6 +184,34 @@ import java.util.Map;
  * MULAI muat dan HANYA turun bila RENDER_CHECK_JS '1' (konten
  * benar-benar ter-render) dengan fallback 10 detik polling + watchdog
  * 15 detik. JANGAN preload profil lain (risiko bocor sesi).
+ * v3.3 (BUG, laporan Wily 6 Des 2026 ~21:34 WIB): tombol telepon /
+ * panggilan suara TIDAK MUNCUL di chat dalam APK, padahal akun yang
+ * sama menampilkannya di web resmi muse.ai. HASIL INVESTIGASI dari
+ * kode (bukan tebakan): (1) PENYEBAB UTAMA — User-Agent: aplikasi
+ * memakai UA bawaan WebView yang mengandung "; wv" + "Version/4.0"
+ * (UA tab Chrome biasa tidak mengandung "wv") — muse.ai bisa
+ * mendeteksi WebView in-app dan menyembunyikan UI panggilan suara;
+ * akun sama + halaman sama, hanya UA yang berbeda. Perbaikan:
+ * chromeUa (ProfileStats.chromeUserAgent) — UA Chrome mobile biasa
+ * tanpa penanda WebView, dipakai WebView terlihat + tersembunyi
+ * (BrowserActivity + MainActivity); applyMode tidak pernah
+ * mengembalikan UA bawaan. Hanya string UA — bukan bypass.
+ * (2) PENYEBAB KEDUA — timing izin mic: bila RECORD_AUDIO sudah
+ * ditolak permanen, halaman meminta mic dan langsung ditolak
+ * (resolvePendingMediaDenied) — muse.ai bisa menyembunyikan tombol
+ * telepon berdasarkan itu, dan dialog "Buka Pengaturan" baru muncul
+ * SESUDAH halaman ditolak + tidak ada reload sesudah izin diberikan.
+ * Perbaikan: tawarkan "Buka Pengaturan" proaktif di onCreate SEBELUM
+ * halaman dimuat bila mic ditolak permanen, dan muat ulang SEKALI di
+ * onResume bila mic baru diberikan di Pengaturan saat dijeda.
+ * DIBUKTIKAN BUKAN penyebab: CSS injeksi gelap (hanya filter +
+ * background, tanpa satu pun aturan layout/display/visibility —
+ * dijaga tes statis v3.0/v3.3); shouldInterceptRequest TIDAK ADA
+ * (tidak ada resource yang diblokir); shouldOverrideUrlLoading
+ * selalu false; bottom bar native TIDAK menutupi WebView (webFrame
+ * weight 1 di atasnya); onPermissionRequest tetap grant audio/video
+ * bila izin Android ada. Tombol yang muncul adalah tombol ASLI
+ * muse.ai — aplikasi TIDAK PERNAH menggambar tombol telepon palsu.
  */
 public class BrowserActivity extends Activity {
 
@@ -201,6 +229,9 @@ public class BrowserActivity extends Activity {
 
     private WebView webView;
     private String defaultUa;
+    // v3.3: UA Chrome mobile tanpa penanda WebView ("; wv" /
+    // "Version/4.0") — dihitung sekali dari defaultUa di setupWebView.
+    private String chromeUa;
     private int profileId;
     private String profileName;
     private FrameLayout root;
@@ -720,6 +751,14 @@ public class BrowserActivity extends Activity {
     //  - mediaSettingsDialogShown: dialog "Buka Pengaturan" hanya
     //    sekali per sesi browser (jangan spam tiap buka browser).
     private boolean mediaSettingsDialogShown = false;
+    // v3.3: lacak izin mikrofon saat dijeda — bila pengguna
+    // mengaktifkan mic di Pengaturan lalu kembali, halaman dimuat
+    // ulang SEKALI supaya muse.ai menampilkan tombol telepon
+    // (halaman yang dimuat saat mic ditolak bisa menyembunyikannya).
+    // pauseSeen: onResume pertama (baru dibuat) bukan dari jeda —
+    // jangan muat ulang di sana.
+    private boolean micGrantedAtPause = false;
+    private boolean pauseSeen = false;
     // v2.9: POLLING RENDER overlay loading — overlay HANYA turun bila
     // RENDER_CHECK_JS '1' (konten benar-benar ter-render), atau bila
     // batas 10 detik polling habis (fallback), atau watchdog 15 detik
@@ -1328,6 +1367,16 @@ public class BrowserActivity extends Activity {
         // dibuka (untuk menu "+" Kamera dan ikon telepon). Ditolak pun
         // aplikasi tetap jalan — toast jelas di jawabannya.
         requestMediaPermissions();
+        // v3.3 (BUG tombol telepon tidak muncul — penyebab kedua):
+        // bila mikrofon sudah ditolak PERMANEN, halaman yang memuat
+        // akan meminta mic dan langsung DITOLAK — muse.ai bisa
+        // menyembunyikan tombol telepon berdasarkan itu sebelum
+        // pengguna sempat mengaktifkan izin. Tawarkan "Buka
+        // Pengaturan" SEKARANG (sekali per sesi browser), SEBELUM
+        // halaman dimuat — bukan sesudah halaman meminta dan ditolak.
+        if (isMediaPermanentlyDenied(Manifest.permission.RECORD_AUDIO)) {
+            showMediaSettingsDialog();
+        }
         // v2.1: BUG SESI BOCOR (bukti HP Wily 4 Des 2026 ~06:18 WIB):
         // CookieManager adalah SINGLETON se-proses — WebView baru di
         // Activity baru MEWARISI cookie profil sebelumnya bila tidak
@@ -1817,6 +1866,14 @@ public class BrowserActivity extends Activity {
         // onPageFinished (applyWebTheme).
         applyNativeDarkSetting(isDarkTheme());
         defaultUa = s.getUserAgentString();
+        // v3.3 (BUG tombol telepon tidak muncul): UA bawaan WebView
+        // mengandung "; wv" + "Version/4.0" — muse.ai bisa mendeteksi
+        // WebView in-app dan menyembunyikan UI panggilan suara (akun
+        // yang sama menampilkannya di web resmi). Pakai UA Chrome
+        // mobile biasa (tanpa penanda WebView) untuk SEMUA WebView
+        // aplikasi — ini hanya string UA, bukan bypass.
+        chromeUa = ProfileStats.chromeUserAgent(defaultUa);
+        s.setUserAgentString(chromeUa);
 
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
@@ -3040,6 +3097,10 @@ public class BrowserActivity extends Activity {
             s.setAllowFileAccess(false);
             s.setAllowContentAccess(false);
             s.setMediaPlaybackRequiresUserGesture(true);
+            // v3.3: UA Chrome mobile juga untuk WebView tersembunyi —
+            // halaman Penggunaan dibaca sebagai Chrome biasa.
+            s.setUserAgentString(chromeUa != null ? chromeUa
+                    : ProfileStats.chromeUserAgent(s.getUserAgentString()));
             wv.setWebViewClient(new WebViewClient() {
                 @Override
                 public void onPageFinished(WebView view, String url) {
@@ -3446,11 +3507,19 @@ public class BrowserActivity extends Activity {
         }).start();
     }
 
-    /** v1.5: WebView SELALU mode HP (User-Agent bawaan). Tombol MODE
-     *  dihapus dari kartu atas permintaan Wily ("itu apaan dah"). */
+    /** v1.5: WebView SELALU mode HP. Tombol MODE
+     *  dihapus dari kartu atas permintaan Wily ("itu apaan dah").
+     *  v3.3: UA yang dipakai SELALU UA Chrome mobile tanpa penanda
+     *  WebView (chromeUa) — JANGAN kembalikan ke defaultUa (UA
+     *  bawaan mengandung "; wv" / "Version/4.0" dan muse.ai bisa
+     *  menyembunyikan tombol telepon). Dipanggil saat buka + pindah
+     *  akun; setupWebView sudah menghitung chromeUa sebelumnya. */
     private void applyMode() {
         WebSettings s = webView.getSettings();
-        s.setUserAgentString(defaultUa);
+        String ua = chromeUa != null ? chromeUa
+                : ProfileStats.chromeUserAgent(s.getUserAgentString());
+        chromeUa = ua;
+        s.setUserAgentString(ua);
         s.setUseWideViewPort(true);
         s.setLoadWithOverviewMode(false);
     }
@@ -3994,6 +4063,10 @@ public class BrowserActivity extends Activity {
     protected void onPause() {
         super.onPause();
         saveCookies(profileId);
+        // v3.3: catat keadaan izin mikrofon saat dijeda (untuk
+        // reload-on-grant di onResume).
+        micGrantedAtPause = hasRecordAudioPermission();
+        pauseSeen = true;
         // v2.1: hentikan guard gelap/terang + pindai token saat dijeda
         // (hemat baterai; dinyalakan lagi di onResume/applyWebTheme).
         cancelDarkGuards();
@@ -4012,6 +4085,15 @@ public class BrowserActivity extends Activity {
             recreate();
             return;
         }
+        // v3.3: izin mikrofon baru diberikan di Pengaturan saat dijeda
+        // (false -> true) — muat ulang SEKALI supaya muse.ai
+        // menampilkan tombol telepon. Tanpa reload, halaman yang
+        // dimuat saat mic ditolak tetap menyembunyikan tombolnya.
+        if (pauseSeen && !micGrantedAtPause
+                && hasRecordAudioPermission() && webView != null) {
+            webView.reload();
+        }
+        micGrantedAtPause = hasRecordAudioPermission();
         // Halaman bisa kehilangan filter gelap saat dijeda — terapkan
         // ulang tema web (menyalakan lagi guard periodik bila gelap).
         applyWebTheme();

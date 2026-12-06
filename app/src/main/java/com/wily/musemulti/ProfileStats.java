@@ -97,6 +97,38 @@ public final class ProfileStats {
         return false;
     }
 
+    // v3.3 (BUG: tombol telepon/panggilan suara tidak muncul di chat
+    // dalam APK, padahal akun yang sama menampilkannya di web resmi
+    // muse.ai — laporan Wily 6 Des 2026 ~21:34 WIB): User-Agent
+    // bawaan WebView mengandung penanda in-app `; wv` dan
+    // `Version/4.0` — situs bisa mendeteksi WebView dari token itu
+    // (UA tab Chrome biasa TIDAK mengandung `wv`) dan menyembunyikan
+    // UI panggilan suara / menyajikan pengalaman terbatas. Akun yang
+    // sama + halaman yang sama + UA yang berbeda adalah satu-satunya
+    // perbedaan klien antara web dan APK, jadi ini tersangka utama.
+    // chromeUserAgent mengubah UA WebView bawaan menjadi UA Chrome
+    // mobile biasa: buang `; wv` dan `Version/4.0`, sisanya
+    // (Chrome/<versi>, Mobile, Safari) dipertahankan apa adanya.
+    // Ini HANYA string User-Agent — bukan bypass: login tetap manual,
+    // sesi tetap milik pengguna, tanpa otomasi/scraping/proxy/VPN.
+    // Null/kosong/bukan UA WebView -> dikembalikan apa adanya.
+    // Murni Java — dites TestV33.
+    public static String chromeUserAgent(String defaultUa) {
+        if (defaultUa == null) return null;
+        String ua = defaultUa.trim();
+        if (ua.isEmpty()) return defaultUa;
+        // "; wv" di dalam kurung, mis. "(Linux; Android 13; Pixel 7; wv)"
+        // dan bentuk ringkas Android 17+ "(Linux; Android 10; K; wv)".
+        ua = ua.replace("; wv", "");
+        // Penanda WebView lain: "Version/4.0" (versi WebView, bukan
+        // versi Chrome — Chrome asli tidak pernah memakainya).
+        ua = ua.replace("Version/4.0 ", "");
+        ua = ua.replace("Version/4.0", "");
+        // Rapikan spasi ganda yang mungkin tersisa.
+        while (ua.indexOf("  ") >= 0) ua = ua.replace("  ", " ");
+        return ua.trim();
+    }
+
     // v3.2: JALUR DETEKSI KEDUA — JSON subscription aplikasi resmi
     // (temuan GitHub 6 Des 2026: repo csr0403p-bit/muse-aura-reverse,
     // decompile jadx com.facebook.aura v16.0.0.11.159): endpoint

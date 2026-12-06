@@ -1507,6 +1507,10 @@ public class MainActivity extends Activity {
             s.setAllowFileAccess(false);
             s.setAllowContentAccess(false);
             s.setMediaPlaybackRequiresUserGesture(true);
+            // v3.3: UA Chrome mobile juga untuk WebView tersembunyi —
+            // halaman Penggunaan dibaca sebagai Chrome biasa.
+            s.setUserAgentString(ProfileStats.chromeUserAgent(
+                    s.getUserAgentString()));
             wv.setWebViewClient(new WebViewClient() {
                 @Override
                 public void onPageFinished(WebView view, String url) {
