@@ -43,6 +43,13 @@
             android:exported="false"
             android:label="Muse"
             android:configChanges="orientation|screenSize|keyboardHidden" />
+        <!-- v3.4: halaman Proxy — pool node + penetapan per-profil.
+             Internal saja (exported=false); dibuka dari MainActivity. -->
+        <activity
+            android:name=".ProxyActivity"
+            android:exported="false"
+            android:label="Proxy"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
         <!-- v2.9: provider file kamera/unggah (murni framework, tanpa
              androidx) — melayani cacheDir/muse-uploads lewat
              content://com.wily.musemulti.fileprovider/uploads/<nama>.

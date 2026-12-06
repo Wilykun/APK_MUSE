@@ -1402,9 +1402,17 @@ public class BrowserActivity extends Activity {
         if (savedState != null) {
             restoreCookies(profileId, new Runnable() {
                 @Override public void run() {
-                    if (!restoreWebViewState(savedState)) {
-                        loadCurrentProfileUrl();
-                    }
+                    // v3.4: terapkan proxy profil ini dulu — override
+                    // berlaku untuk semua request berikutnya; kalau state
+                    // tidak bisa dipulihkan, muat URL lewat helper yang sama.
+                    ProxyApply.applyForProfile(BrowserActivity.this, profileId,
+                            new Runnable() {
+                        @Override public void run() {
+                            if (!restoreWebViewState(savedState)) {
+                                loadCurrentProfileUrl();
+                            }
+                        }
+                    });
                 }
             });
         } else {
@@ -1412,7 +1420,7 @@ public class BrowserActivity extends Activity {
                 @Override public void run() {
                     restoreCookies(profileId, new Runnable() {
                         @Override public void run() {
-                            loadCurrentProfileUrl();
+                            applyProxyThenLoad();
                         }
                     });
                 }
@@ -1886,6 +1894,31 @@ public class BrowserActivity extends Activity {
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
                 // Semua navigasi (termasuk login Google) tetap di dalam WebView.
                 return false;
+            }
+
+            /** v3.4: auth proxy HTTP. Bila profil ini memakai node HTTP
+             *  dengan user/pass, WebView meminta kredensial ke proxy —
+             *  jawab dari node yang sama (TANPA toast/prompt: kredensial
+             *  sudah dimasukkan pengguna di halaman Proxy). Host lain
+             *  (bukan host node) TIDAK dijawab (biarkan batal) supaya
+             *  kredensial proxy tidak bocor ke server sembarangan.
+             *  SOCKS5 + auth TIDAK didukung WebView (lihat
+             *  ProxyStore.isSocksAuthUnsupported) — tantangan auth
+             *  SOCKS tidak akan sampai ke sini. */
+            @Override
+            public void onReceivedHttpAuthRequest(WebView view,
+                    android.webkit.HttpAuthHandler handler, String host,
+                    String realm) {
+                ProxyStore.Node n = ProxyApply.effectiveNode(
+                        BrowserActivity.this, profileId);
+                if (n != null && ProxyStore.TYPE_HTTP.equals(n.type)
+                        && n.user != null && !n.user.isEmpty()
+                        && n.host != null
+                        && n.host.trim().equalsIgnoreCase(host)) {
+                    handler.proceed(n.user, n.pass == null ? "" : n.pass);
+                } else {
+                    handler.cancel();
+                }
             }
 
             @Override
@@ -2598,6 +2631,20 @@ public class BrowserActivity extends Activity {
             android.net.NetworkInfo info = cm.getActiveNetworkInfo();
             return info != null && info.isConnected();
         }
+    }
+
+    /** v3.4: terapkan proxy profil ini (best-effort — callback selalu
+     *  jalan <= 2 detik, lihat ProxyApply) SEBELUM memuat halaman.
+     *  Dipakai onCreate (jalur baru) + switchProfile. Jalur retry
+     *  (retryRunnable / tombol MUAT ULANG) TIDAK memanggil ini —
+     *  override ProxyController sudah menetap di proses sampai diubah
+     *  atau di-clear, jadi muat ulang langsung pakai proxy yang sama. */
+    private void applyProxyThenLoad() {
+        ProxyApply.applyForProfile(this, profileId, new Runnable() {
+            @Override public void run() {
+                loadCurrentProfileUrl();
+            }
+        });
     }
 
     /** v1.7: satu pintu untuk memuat URL profil ini — periksa koneksi dulu.
@@ -3776,7 +3823,9 @@ public class BrowserActivity extends Activity {
                                     applyMode();
                                     updateToolbar();
                                     // v1.7: lewat helper — koneksi diperiksa dulu.
-                                    loadCurrentProfileUrl();
+                                    // v3.4: terapkan proxy profil TARGET dulu
+                                    // (profileId sudah = targetId) baru muat.
+                                    applyProxyThenLoad();
                                 } catch (Exception ignored) {
                                     hideLoadingOverlay();
                                 } finally {

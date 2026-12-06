@@ -25,13 +25,18 @@ $BT/aapt2 link -o $BUILD_DIR/app-unaligned.apk \
   --java $BUILD_DIR/gen \
   --auto-add-overlay \
   --min-sdk-version 21 --target-sdk-version 28 \
-  --version-code 24 --version-name 3.3 \
+  --version-code 25 --version-name 3.4 \
   $BUILD_DIR/compiled.zip
 
 echo "== 3. javac (Java 8 target, android.jar API 34) =="
+# v3.4: androidx.webkit (ProxyController) masuk lewat libs/webkit-slim.jar
+# + libs/annotation.jar (diunduh dari Google Maven; slim jar berisi 121
+# kelas closure ProxyController/ProxyConfig/WebViewFeature, TANPA
+# androidx.core — lihat libs/README-libs.md).
 find $BUILD_DIR/gen -name '*.java' > $BUILD_DIR/sources.txt
 javac -encoding UTF-8 -source 8 -target 8 -bootclasspath $ANDROID_JAR \
-  -cp $ANDROID_JAR -d $BUILD_DIR/classes \
+  -cp $ANDROID_JAR:$ROOT/libs/webkit-slim.jar:$ROOT/libs/annotation.jar \
+  -d $BUILD_DIR/classes \
   @$BUILD_DIR/sources.txt \
   $ROOT/app/src/main/java/com/wily/musemulti/MainActivity.java \
   $ROOT/app/src/main/java/com/wily/musemulti/BrowserActivity.java \
@@ -40,11 +45,15 @@ javac -encoding UTF-8 -source 8 -target 8 -bootclasspath $ANDROID_JAR \
   $ROOT/app/src/main/java/com/wily/musemulti/ProfileAvatar.java \
   $ROOT/app/src/main/java/com/wily/musemulti/ProfileStats.java \
   $ROOT/app/src/main/java/com/wily/musemulti/FileChooserHelper.java \
-  $ROOT/app/src/main/java/com/wily/musemulti/MuseFileProvider.java
+  $ROOT/app/src/main/java/com/wily/musemulti/MuseFileProvider.java \
+  $ROOT/app/src/main/java/com/wily/musemulti/ProxyStore.java \
+  $ROOT/app/src/main/java/com/wily/musemulti/ProxyApply.java \
+  $ROOT/app/src/main/java/com/wily/musemulti/ProxyActivity.java
 
 echo "== 4. d8 -> classes.dex =="
 cd $BUILD_DIR/classes && jar cf $BUILD_DIR/classes.jar . && cd $BUILD_DIR
-$BT/d8 --release --lib $ANDROID_JAR --output $BUILD_DIR/dex $BUILD_DIR/classes.jar
+$BT/d8 --release --lib $ANDROID_JAR --output $BUILD_DIR/dex $BUILD_DIR/classes.jar \
+  $ROOT/libs/webkit-slim.jar $ROOT/libs/annotation.jar
 ls -lh $BUILD_DIR/dex/
 
 echo "== 5. tambah classes.dex ke APK (aapt2 tidak punya subcommand add; pakai zipfile) =="
@@ -68,11 +77,11 @@ fi
 source $ROOT/keystore/keystore-pass.env
 $BT/apksigner sign --ks "$KS" --ks-pass "pass:$KS_PASS" --key-pass "pass:$KEY_PASS" \
   --ks-key-alias musemulti \
-  --out $ROOT/output/Muse-Multi-v3.3-release.apk $BUILD_DIR/app-aligned.apk
+  --out $ROOT/output/Muse-Multi-v3.4-release.apk $BUILD_DIR/app-aligned.apk
 
 echo "== 8. verifikasi =="
-$BT/apksigner verify --verbose --print-certs $ROOT/output/Muse-Multi-v3.3-release.apk
-$BT/aapt2 dump badging $ROOT/output/Muse-Multi-v3.3-release.apk
+$BT/apksigner verify --verbose --print-certs $ROOT/output/Muse-Multi-v3.4-release.apk
+$BT/aapt2 dump badging $ROOT/output/Muse-Multi-v3.4-release.apk
 ls -lh $ROOT/output/
-sha256sum $ROOT/output/Muse-Multi-v3.3-release.apk
+sha256sum $ROOT/output/Muse-Multi-v3.4-release.apk
 echo "BUILD OK"

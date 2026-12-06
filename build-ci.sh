@@ -10,7 +10,13 @@
 #     update menimpa APK release karena sertifikatnya beda).
 #
 # Cara pakai di CI:  ./build-ci.sh
-# Hasil: output/Muse-Multi-v1.9-unsigned.apk
+# Hasil: output/Muse-Multi-v3.4-unsigned.apk
+#
+# v3.4: ProxyController butuh androidx.webkit. Binary jar TIDAK disimpan di
+# repo (push-files menolak binary) — skrip ini mengunduhnya dari Google
+# Maven saat build: webkit 1.12.0 (AAR) + annotation 1.2.0 (JAR) +
+# core 1.1.0 (AAR, dependensi POM webkit — dibutuhkan kelas
+# androidx/core/util/Pair yang dipakai WebViewAssetLoader$Builder).
 set -e
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 
@@ -33,6 +39,21 @@ if [ ! -f "$ROOT/app/src/main/res/mipmap-mdpi/ic_launcher.png" ]; then
   python3 "$ROOT/generate-icons.py" "$ROOT/app/src/main/res"
 fi
 
+echo "== 0.5 unduh libs androidx.webkit (v3.4, Google Maven) =="
+mkdir -p "$BUILD_DIR/libs"
+cd "$BUILD_DIR/libs"
+curl -fsSL -o webkit-1.12.0.aar "https://dl.google.com/dl/android/maven2/androidx/webkit/webkit/1.12.0/webkit-1.12.0.aar"
+curl -fsSL -o annotation-1.2.0.jar "https://dl.google.com/dl/android/maven2/androidx/annotation/annotation/1.2.0/annotation-1.2.0.jar"
+curl -fsSL -o core-1.1.0.aar "https://dl.google.com/dl/android/maven2/androidx/core/core/1.1.0/core-1.1.0.aar"
+mkdir -p webkit core
+unzip -qo webkit-1.12.0.aar classes.jar -d webkit
+unzip -qo core-1.1.0.aar classes.jar -d core
+WEBKIT_JAR="$BUILD_DIR/libs/webkit/classes.jar"
+ANNOT_JAR="$BUILD_DIR/libs/annotation-1.2.0.jar"
+CORE_JAR="$BUILD_DIR/libs/core/classes.jar"
+ls -lh "$WEBKIT_JAR" "$ANNOT_JAR" "$CORE_JAR"
+cd "$ROOT"
+
 echo "== 1. aapt2 compile resources =="
 "$BT/aapt2" compile --dir "$ROOT/app/src/main/res" -o "$BUILD_DIR/compiled.zip"
 
@@ -43,7 +64,7 @@ echo "== 2. aapt2 link (minSdk 21, targetSdk 28) =="
   --java "$BUILD_DIR/gen" \
   --auto-add-overlay \
   --min-sdk-version 21 --target-sdk-version 28 \
-  --version-code 24 --version-name 3.3 \
+  --version-code 25 --version-name 3.4 \
   "$BUILD_DIR/compiled.zip"
 
 echo "== 3. javac (Java 8 target, android.jar API 34) =="
@@ -54,12 +75,13 @@ find "$BUILD_DIR/gen" -name '*.java' > "$BUILD_DIR/sources.txt"
 # manual lokal jalan karena daftarnya sudah diperbarui.
 find "$ROOT/app/src/main/java" -name '*.java' >> "$BUILD_DIR/sources.txt"
 javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$ANDROID_JAR" \
-  -cp "$ANDROID_JAR" -d "$BUILD_DIR/classes" \
+  -cp "$ANDROID_JAR:$WEBKIT_JAR:$ANNOT_JAR:$CORE_JAR" -d "$BUILD_DIR/classes" \
   @"$BUILD_DIR/sources.txt"
 
 echo "== 4. d8 -> classes.dex =="
 cd "$BUILD_DIR/classes" && jar cf "$BUILD_DIR/classes.jar" . && cd "$BUILD_DIR"
-"$BT/d8" --release --lib "$ANDROID_JAR" --output "$BUILD_DIR/dex" "$BUILD_DIR/classes.jar"
+"$BT/d8" --release --lib "$ANDROID_JAR" --output "$BUILD_DIR/dex" "$BUILD_DIR/classes.jar" \
+  "$WEBKIT_JAR" "$ANNOT_JAR" "$CORE_JAR"
 ls -lh "$BUILD_DIR/dex/"
 
 echo "== 5. tambah classes.dex ke APK (aapt2 tidak punya subcommand add; pakai zipfile) =="
@@ -72,10 +94,10 @@ print("classes.dex ditambahkan ke", apk)
 EOF
 
 echo "== 6. zipalign -> APK unsigned =="
-"$BT/zipalign" -f 4 "$BUILD_DIR/app-unaligned.apk" "$ROOT/output/Muse-Multi-v1.9-unsigned.apk"
+"$BT/zipalign" -f 4 "$BUILD_DIR/app-unaligned.apk" "$ROOT/output/Muse-Multi-v3.4-unsigned.apk"
 
 echo "== 7. verifikasi (unsigned: hanya badging, belum ada tanda tangan) =="
-"$BT/aapt2" dump badging "$ROOT/output/Muse-Multi-v1.9-unsigned.apk"
+"$BT/aapt2" dump badging "$ROOT/output/Muse-Multi-v3.4-unsigned.apk"
 ls -lh "$ROOT/output/"
-sha256sum "$ROOT/output/Muse-Multi-v1.9-unsigned.apk"
+sha256sum "$ROOT/output/Muse-Multi-v3.4-unsigned.apk"
 echo "BUILD CI OK (unsigned)"

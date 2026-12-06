@@ -295,6 +295,12 @@ public class MainActivity extends Activity {
     public static final String KEY_PROFILE_COUNT = "profile_count";
     // v1.5 tema: "system" (default, ikuti sistem HP) / "dark" / "light".
     public static final String KEY_THEME = "theme";
+    // v3.4: kunci proxy — node + tes di prefs pengaturan; penetapan
+    // per-profil di prefs profil; kredensial node HANYA lokal di HP.
+    public static final String KEY_PROXY_ENABLED = "proxy_enabled";
+    public static final String KEY_PROXY_NODES = "proxy_nodes";
+    public static final String KEY_PROXY_TESTS = "proxy_tests";
+    public static final String KEY_PROXY_NODE = "proxy_node";
     // v2.3: id profil yang sedang dibuka di browser (ditulis
     // BrowserActivity.onCreate + switchProfile, dihapus di onDestroy) —
     // kartu profil itu menampilkan "(aktif)" realtime di halaman awal.
@@ -561,6 +567,26 @@ public class MainActivity extends Activity {
         titleSub.setEllipsize(TextUtils.TruncateAt.END);
         headerText.addView(titleSub);
         header.addView(headerText);
+
+        // Tombol proxy v3.4 di header, di kiri tombol tema: 48dp, ikon
+        // globe; membuka halaman Proxy (pool node + penetapan per-profil).
+        // Judul tetap weight 1, tidak tertutup tombol (dua tombol 48dp
+        // + margin muat di 390px: judul ~200dp + 104dp tombol).
+        ImageButton proxyButton = new ImageButton(this);
+        proxyButton.setImageResource(R.drawable.ic_proxy);
+        proxyButton.setColorFilter(GREEN);
+        proxyButton.setBackground(outlineBtnBg(BORDER));
+        proxyButton.setPadding(dp(12), dp(12), dp(12), dp(12));
+        LinearLayout.LayoutParams proxyLp = new LinearLayout.LayoutParams(dp(48), dp(48));
+        proxyLp.setMargins(dp(8), 0, 0, 0);
+        proxyButton.setLayoutParams(proxyLp);
+        proxyButton.setContentDescription("Proxy");
+        proxyButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, ProxyActivity.class));
+            }
+        });
+        header.addView(proxyButton);
 
         // Tombol tema v1.5 di pojok kanan atas header: 48dp, ikon vector
         // (bulan/matahari/otomatis), tidak menutupi judul (judul weight 1).
@@ -1158,22 +1184,35 @@ public class MainActivity extends Activity {
                             finishTokenRefreshCycle();
                             return;
                         }
-                        try {
-                            refreshWebView.loadUrl(
-                                    refreshCandidates.get(refreshUrlIndex));
-                        } catch (Exception e) {
-                            processNextRefreshProfile();
-                            return;
-                        }
-                        final int seq2 = seq;
-                        refreshHandler.postDelayed(new Runnable() {
+                        // v3.4: terapkan proxy profil ini sebelum muat
+                        // (best-effort; callback ProxyApply selalu jalan
+                        // <= 2 detik, jadi siklus tidak macet bila WebView
+                        // tidak mendukung override).
+                        ProxyApply.applyForProfile(MainActivity.this, pid,
+                                new Runnable() {
                             @Override public void run() {
-                                if (refreshRunning && seq2 == refreshSeq
-                                        && !refreshCancelled) {
-                                    onRefreshLoadTimeout();
+                                if (refreshCancelled || seq != refreshSeq) {
+                                    finishTokenRefreshCycle();
+                                    return;
                                 }
+                                try {
+                                    refreshWebView.loadUrl(
+                                            refreshCandidates.get(refreshUrlIndex));
+                                } catch (Exception e) {
+                                    processNextRefreshProfile();
+                                    return;
+                                }
+                                final int seq2 = seq;
+                                refreshHandler.postDelayed(new Runnable() {
+                                    @Override public void run() {
+                                        if (refreshRunning && seq2 == refreshSeq
+                                                && !refreshCancelled) {
+                                            onRefreshLoadTimeout();
+                                        }
+                                    }
+                                }, TOKEN_REFRESH_TIMEOUT_MS);
                             }
-                        }, TOKEN_REFRESH_TIMEOUT_MS);
+                        });
                     }
                 });
             }
@@ -2643,6 +2682,19 @@ public class MainActivity extends Activity {
 
     private int getProfileCount() {
         return getProfileCount(this);
+    }
+
+    /** v3.4: akses prefs pengaturan dari ProxyActivity/ProxyApply
+     *  (pengaturan global + pool node + hasil tes). */
+    public static SharedPreferences settingsPrefs(Context ctx) {
+        return ctx.getSharedPreferences(PREF_SETTINGS, Context.MODE_PRIVATE);
+    }
+
+    /** v3.4: akses prefs satu profil dari ProxyActivity/ProxyApply
+     *  (penetapan node per-profil KEY_PROXY_NODE). */
+    public static SharedPreferences profilePrefs(Context ctx, int profileId) {
+        return ctx.getSharedPreferences(PREF_PREFIX + profileId,
+                Context.MODE_PRIVATE);
     }
 
     /** Status login DEFINITIF v1.5: flag halaman DAN cookie penanda login. */
