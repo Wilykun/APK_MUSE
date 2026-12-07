@@ -2,6 +2,7 @@ package com.wily.musemulti;
 
 import android.content.Context;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
@@ -74,7 +75,12 @@ public final class DiskusiState {
         }
     }
 
-    /** Nama tampil panel (0..4) — nama ubahan, atau nama profil. */
+    /** Nama tampil panel (0..4) — nama ubahan, atau nama profil.
+     *  v3.9: bila profil tidak punya nama asli (nama default
+     *  "Akun Muse N" / "Akun Mu..." / kosong), dipakai nama ACAK
+     *  yang tersimpan (ensurePanelNames) — stabil antar buka
+     *  ruangan. Urutan: nama ubahan > nama profil asli > nama
+     *  acak tersimpan > "Muse N" darurat (tidak pernah kosong). */
     public static String panelName(Context ctx, int panelIndex,
             String defaultName) {
         JSONObject j = load(ctx);
@@ -83,8 +89,96 @@ public final class DiskusiState {
             String n = names.optString(String.valueOf(panelIndex), "");
             if (n != null && !n.trim().isEmpty()) return n;
         }
-        return defaultName == null || defaultName.isEmpty()
-                ? "Muse " + (panelIndex + 1) : defaultName;
+        if (!DiskusiLogic.isDefaultProfileName(defaultName)) {
+            return defaultName;
+        }
+        JSONObject auto = j.optJSONObject("autoNames");
+        if (auto != null) {
+            String a = auto.optString(String.valueOf(panelIndex), "");
+            if (a != null && !a.trim().isEmpty()) return a;
+        }
+        return "Muse " + (panelIndex + 1);
+    }
+
+    /** v3.9: nama acak panel yang tersimpan ("" bila belum ada). */
+    public static String autoPanelName(Context ctx, int panelIndex) {
+        JSONObject j = load(ctx);
+        JSONObject auto = j.optJSONObject("autoNames");
+        if (auto == null) return "";
+        return auto.optString(String.valueOf(panelIndex), "");
+    }
+
+    /** v3.9: pastikan tiap panel punya nama — bila panel tidak
+     *  punya nama ubahan dan nama profilnya default ("Akun Muse
+     *  N" / "Akun Mu..." / kosong), beri nama RANDOM yang unik
+     *  dari DiskusiLogic.RANDOM_PANEL_NAMES dan SIMPAN per panel
+     *  (stabil antar buka ruangan, tidak berubah-ubah). Dipanggil
+     *  saat ruangan dibuka, sebelum chip/kartu dibangun — nama
+     *  langsung tampil. Nama tidak boleh sama dengan nama profil
+     *  lain, nama ubahan lain, atau nama acak panel lain. */
+    public static void ensurePanelNames(Context ctx,
+            String[] profileNames) {
+        if (profileNames == null) return;
+        JSONObject j = load(ctx);
+        JSONObject names = j.optJSONObject("panelNames");
+        if (names == null) names = new JSONObject();
+        JSONObject auto = j.optJSONObject("autoNames");
+        if (auto == null) auto = new JSONObject();
+        // Nama yang sudah dipakai: semua nama profil + nama ubahan
+        // + nama acak yang sudah tersimpan.
+        java.util.ArrayList<String> used =
+                new java.util.ArrayList<String>();
+        for (int i = 0; i < profileNames.length; i++) {
+            String p = profileNames[i];
+            if (p != null && !p.trim().isEmpty()) used.add(p.trim());
+        }
+        for (int i = 0; i < profileNames.length; i++) {
+            String c = names.optString(String.valueOf(i), "");
+            if (c != null && !c.trim().isEmpty()) used.add(c.trim());
+        }
+        for (int i = 0; i < profileNames.length; i++) {
+            String a = auto.optString(String.valueOf(i), "");
+            if (a != null && !a.trim().isEmpty()) used.add(a.trim());
+        }
+        boolean changed = false;
+        java.util.Random rnd = new java.util.Random();
+        for (int i = 0; i < profileNames.length; i++) {
+            String custom = names.optString(String.valueOf(i), "");
+            if (custom != null && !custom.trim().isEmpty()) continue;
+            if (!DiskusiLogic.isDefaultProfileName(profileNames[i])) {
+                continue;
+            }
+            String existing = auto.optString(String.valueOf(i), "");
+            if (existing != null && !existing.trim().isEmpty()) continue;
+            String[] usedArr = used.toArray(new String[0]);
+            String pick = DiskusiLogic.chooseAutoName(usedArr, rnd);
+            if (pick == null) {
+                // Daftar habis (tidak mungkin dengan 5 panel / 20
+                // nama) — fallback "Nama N" yang tetap unik.
+                String base = DiskusiLogic.RANDOM_PANEL_NAMES[
+                        i % DiskusiLogic.RANDOM_PANEL_NAMES.length];
+                pick = base + " " + (i + 1);
+                int suffix = 2;
+                while (DiskusiLogic.isNameTaken(pick, usedArr, -1)
+                        && suffix <= 100) {
+                    pick = base + " " + (i + 1) + "-" + suffix;
+                    suffix++;
+                }
+            }
+            try {
+                auto.put(String.valueOf(i), pick);
+                changed = true;
+                used.add(pick);
+            } catch (Exception ignored) {
+            }
+        }
+        if (changed) {
+            try {
+                j.put("autoNames", auto);
+            } catch (Exception ignored) {
+            }
+            save(ctx, j);
+        }
     }
 
     /** Simpan nama tampil panel. False bila nama kosong. */
@@ -180,5 +274,130 @@ public final class DiskusiState {
         } catch (Exception ignored) {
         }
         save(ctx, j);
+    }
+
+    // ---------- Transkrip bersama (v3.9) ----------
+    //
+    // Satu transkrip bersama yang dilihat semua panel (model
+    // Agentic Atlas "Group Chat" / AutoGen GroupChat: satu thread
+    // bersama, tiap pesan diberi nama pembicara, semua agen
+    // melihat semuanya). Disimpan di SATU file JSON
+    // (diskusi_transcript.json) dan dibaca segar dari disk —
+    // sama seperti DiskusiState — supaya tiap instance panel di
+    // proses :spaceN yang berbeda selalu melihat transkrip
+    // terbaru. Isi: panel index (-1 = pesan pengguna "Kamu") +
+    // teks. TIDAK berisi cookie/sesi — hanya teks diskusi.
+    // Nama panel TIDAK disimpan di entri (di-resolve saat tampil
+    // lewat panelName — ganti nama langsung tercermin di
+    // transkrip). Maks MAX_TRANSCRIPT_ENTRIES entri (yang lama
+    // dibuang); tiap teks dipotong TRANSCRIPT_TEXT_MAX karakter.
+
+    private static final String TRANSCRIPT_FILE =
+            "diskusi_transcript.json";
+    private static final int TRANSCRIPT_TEXT_MAX = 2000;
+
+    private static File transcriptFile(Context ctx) {
+        return new File(ctx.getFilesDir(), TRANSCRIPT_FILE);
+    }
+
+    private static synchronized JSONObject loadTranscript(Context ctx) {
+        File f = transcriptFile(ctx);
+        if (!f.exists()) return new JSONObject();
+        try {
+            java.io.FileInputStream in = new java.io.FileInputStream(f);
+            try {
+                java.io.ByteArrayOutputStream out =
+                        new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                return new JSONObject(
+                        new String(out.toByteArray(), "UTF-8"));
+            } finally {
+                try {
+                    in.close();
+                } catch (Exception ignored) {
+                }
+            }
+        } catch (Exception e) {
+            return new JSONObject();
+        }
+    }
+
+    private static synchronized void saveTranscript(Context ctx,
+            JSONObject j) {
+        try {
+            File tmp = new File(ctx.getFilesDir(),
+                    TRANSCRIPT_FILE + ".tmp");
+            java.io.FileOutputStream out =
+                    new java.io.FileOutputStream(tmp);
+            try {
+                out.write(j.toString().getBytes("UTF-8"));
+            } finally {
+                try {
+                    out.close();
+                } catch (Exception ignored) {
+                }
+            }
+            tmp.renameTo(transcriptFile(ctx));
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Tambah satu entri transkrip (panelIndex -1 = pesan
+     *  pengguna). Teks kosong dilewati; entri lama dibuang bila
+     *  sudah MAX_TRANSCRIPT_ENTRIES. */
+    public static void appendTranscript(Context ctx, int panelIndex,
+            String text) {
+        if (text == null) return;
+        String t = text.trim();
+        if (t.isEmpty()) return;
+        if (t.length() > TRANSCRIPT_TEXT_MAX) {
+            t = t.substring(0, TRANSCRIPT_TEXT_MAX) + "\n[…dipotong…]";
+        }
+        JSONObject j = loadTranscript(ctx);
+        JSONArray entries = j.optJSONArray("entries");
+        if (entries == null) entries = new JSONArray();
+        try {
+            JSONObject e = new JSONObject();
+            e.put("p", panelIndex);
+            e.put("t", t);
+            entries.put(e);
+            while (entries.length()
+                    > DiskusiLogic.MAX_TRANSCRIPT_ENTRIES) {
+                entries.remove(0);
+            }
+            j.put("entries", entries);
+        } catch (Exception ignored) {
+        }
+        saveTranscript(ctx, j);
+    }
+
+    /** Baca transkrip: daftar [panelIndex-sebagai-string, teks],
+     *  urutan tetap (yang lama dulu). Tidak pernah null. */
+    public static java.util.ArrayList<String[]> readTranscript(
+            Context ctx) {
+        java.util.ArrayList<String[]> out =
+                new java.util.ArrayList<String[]>();
+        JSONObject j = loadTranscript(ctx);
+        JSONArray entries = j.optJSONArray("entries");
+        if (entries == null) return out;
+        for (int i = 0; i < entries.length(); i++) {
+            JSONObject e = entries.optJSONObject(i);
+            if (e == null) continue;
+            out.add(new String[]{
+                    String.valueOf(e.optInt("p", -1)),
+                    e.optString("t", "")});
+        }
+        return out;
+    }
+
+    /** Hapus seluruh transkrip ruangan (mulai topik baru). */
+    public static void clearTranscript(Context ctx) {
+        try {
+            File f = transcriptFile(ctx);
+            if (f.exists()) f.delete();
+        } catch (Exception ignored) {
+        }
     }
 }

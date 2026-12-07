@@ -118,7 +118,20 @@ public final class DiskusiAdapters {
                 + "})()";
     }
 
-    /** JS: teks pesan asisten TERAKHIR, atau "". */
+    /** JS: teks pesan asisten TERAKHIR, atau "".
+     *  v3.9 (BUKTI HP v3.8: kartu cuma "Menjawab" + "—" — baca
+     *  jawaban tidak pernah berhasil): sesudah daftar selector
+     *  (jalur utama), ada FALLBACK blok teks TERDALAM — 60
+     *  kandidat terakhir di halaman, diambil yang paling bawah,
+     *  yang terlihat, bukan wadah chat utuh (punya anak blok
+     *  teks), bukan kotak input / header / nav / footer. Tanpa
+     *  fallback ini, DOM yang berubah sedikit saja membuat baca
+     *  selalu "" dan poll tidak pernah selesai. Hanya MEMBACA
+     *  teks jawaban — bukan mengirim / mengubah apa pun.
+     *  JUJUR: fallback membaca blok teks terakhir yang terlihat;
+     *  jawaban yang terpecah jadi beberapa paragraf bisa terbaca
+     *  hanya paragraf terakhirnya — buka tab panel untuk jawaban
+     *  lengkap. */
     public static String buildReadJs(String[] messageSelectors) {
         return "(function(){"
                 + "var SELS=" + quoteArray(messageSelectors) + ";"
@@ -128,6 +141,21 @@ public final class DiskusiAdapters {
                 + "var els=document.querySelectorAll(SELS[i]);"
                 + "for(var j=els.length-1;j>=0;j--){var t=txt(els[j]);"
                 + "if(t.length>=20)return t;}"
+                + "}"
+                + "var cands=document.querySelectorAll('div,p,section,article,li');"
+                + "var checked=0;"
+                + "for(var k=cands.length-1;k>=0&&checked<60;k--){"
+                + "var el=cands[k];"
+                + "if(!el||el.offsetParent===null)continue;"
+                + "if(el.closest('textarea,[contenteditable=true],header,nav,footer'))continue;"
+                + "if(el.querySelector('textarea,input,[contenteditable=true]'))continue;"
+                + "var hasKid=false;"
+                + "var kids=el.querySelectorAll('div,p,section,article,li');"
+                + "for(var q=0;q<kids.length;q++){if(txt(kids[q]).length>=20){hasKid=true;break;}}"
+                + "if(hasKid)continue;"
+                + "checked++;"
+                + "var t2=txt(el);"
+                + "if(t2.length>=20&&t2.length<=20000)return t2;"
                 + "}"
                 + "return '';"
                 + "}catch(e){return '';}"
@@ -151,6 +179,7 @@ public final class DiskusiAdapters {
     /** Fallback generik untuk pesan asisten — dipakai di ekor. */
     private static final String[] GENERIC_MSG = {
             "[data-message-author-role='assistant']",
+            "[data-message-author-role='model']",
             "[class*='assistant-message']",
             "article"
     };

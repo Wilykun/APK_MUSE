@@ -8,15 +8,21 @@ package com.wily.musemulti;
  * Semua konstanta + parsing di sini supaya bisa dites standalone
  * (TestV37). DiskusiActivity hanya memakai hasil fungsi ini.
  *
- * KEJUJURAN (ditampilkan juga di UI ruangan):
- *  - "Kirim" berarti mengetik pesan pengguna sendiri ke kotak
- *    input panel itu lewat JS lalu menekan tombol kirim — hanya
- *    atas ketukan pengguna, hanya pesan pengguna sendiri.
- *  - "Selesai menjawab" adalah HEURISTIK (teks jawaban stabil +
- *    tidak ada tombol Stop), bukan sinyal resmi situs.
- *  - Relay/Review meneruskan TEKS jawaban panel sebagai input
- *    panel berikut — jawaban dibaca dari halaman yang sudah login
- *    milik pengguna sendiri.
+ * v3.9 (7 Des 2026, verdict HP Wily ~13:38 WIB: kartu cuma
+ * "Menjawab" + "—", jawaban TIDAK tampil; Wily mau diskusi
+ * BENAR-BENAR — jawaban terlihat + panel saling membaca dan
+ * menanggapi): pola dari riset multi-AI group chat (Agentic
+ * Atlas "Group Chat" / AutoGen GroupChat / Helix GroupChat /
+ * council-hub: SATU transkrip bersama, tiap pesan diberi nama
+ * pembicara, semua agen melihat semuanya; manajer memilih
+ * pembicara berikutnya; maks ronde; ringkasan di akhir) — HANYA
+ * POLANYA yang dipakai (kode mereka Python/TS/server, TIDAK
+ * dipakai; TIDAK ADA protokol native, TIDAK ADA server relay:
+ * jawaban mengalir lewat transkrip di HP sendiri). Di sini:
+ * transkrip bersama di DiskusiState, jawaban diteruskan sebagai
+ * konteks ke panel berikut (relay/review), ringkasan oleh satu
+ * panel, dan tiap panel punya NAMA SENDIRI (nama acak unik bila
+ * profil tidak punya nama — verdict HP ~13:42 WIB).
  */
 public final class DiskusiLogic {
 
@@ -55,6 +61,124 @@ public final class DiskusiLogic {
 
     /** Perintah baca / cek-mengetik paling lama menunggu balasan. */
     public static final long CMD_TIMEOUT_READ_MS = 8_000L;
+
+    // ---------- Nama panel (v3.9) ----------
+    //
+    // Tiap panel Muse HARUS punya nama sendiri (verdict HP Wily
+    // 7 Des 2026 ~13:42 WIB: profil tanpa nama tampil "Akun
+    // Mu..." dan membingungkan di chip/kartu/transkrip). Bila
+    // profil tidak punya nama (isDefaultProfileName), aplikasi
+    // memberi nama RANDOM yang unik dari daftar ini — disimpan per
+    // panel di DiskusiState supaya STABIL (nama yang sama selalu
+    // menunjuk panel yang sama, tidak berubah tiap buka ruangan)
+    // dan bisa diganti manual (ganti nama panel v3.7).
+
+    /** Daftar nama panel acak — sopan, jelas beda satu sama lain,
+     *  tidak ada yang sama dengan nama profil default. */
+    public static final String[] RANDOM_PANEL_NAMES = {
+            "Alya", "Miku", "Sakura", "Luna", "Aria", "Nova", "Kira",
+            "Yuki", "Rei", "Sora", "Nia", "Mira", "Emi", "Rin", "Hana",
+            "Yuna", "Zara", "Lila", "Suki", "Cici"
+    };
+
+    /** Awalan pesan koreksi (alur "Minta dikoreksi"). */
+    public static final String CORRECTION_PREFIX =
+            "Koreksi jawaban berikut ini, beri masukan dan perbaiki kalau ada yang salah:";
+
+    /** Awalan tiap giliran estafet. */
+    public static final String RELAY_PREFIX =
+            "Lanjutkan / tanggapi jawaban ini:";
+
+    /** Awalan tiap giliran REVIEW berantai (v3.9) — tiap panel
+     *  menerima jawaban sebelumnya, mengoreksi + membangun di
+     *  atasnya. */
+    public static final String REVIEW_PREFIX =
+            "Koreksi dan bangun di atas jawaban sebelumnya — beri masukan, perbaiki yang salah, dan lanjutkan idenya:";
+
+    /** v3.9: true bila nama profil adalah nama DEFAULT (bukan nama
+     *  pilihan pengguna): kosong, "Akun Muse", "Akun Muse N",
+     *  atau awalan "Akun Mu" (tampilan terpotong "Akun Mu..."). */
+    public static boolean isDefaultProfileName(String name) {
+        if (name == null) return true;
+        String n = name.trim().toLowerCase(java.util.Locale.US);
+        if (n.isEmpty()) return true;
+        if (n.equals("akun muse")) return true;
+        if (n.matches("akun muse \\d+")) return true;
+        if (n.startsWith("akun mu")) return true;
+        return false;
+    }
+
+    /** v3.9: true bila [name] sudah dipakai di usedNames (tidak
+     *  peka huruf besar/kecil), kecuali index excludeIndex
+     *  (pakai -1 bila tidak ada yang dikecualikan). */
+    public static boolean isNameTaken(String name, String[] usedNames,
+            int excludeIndex) {
+        if (name == null || usedNames == null) return false;
+        String n = name.trim().toLowerCase(java.util.Locale.US);
+        if (n.isEmpty()) return false;
+        for (int i = 0; i < usedNames.length; i++) {
+            if (i == excludeIndex) continue;
+            String u = usedNames[i];
+            if (u != null && n.equals(
+                    u.trim().toLowerCase(java.util.Locale.US))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** v3.9: pilih satu nama acak dari RANDOM_PANEL_NAMES yang
+     *  belum dipakai di usedNames (tidak peka huruf). null bila
+     *  semua nama sudah dipakai (pemanggil memakai fallback
+     *  "Nama N"). Deterministik bila rnd diberi seed yang sama
+     *  (untuk tes). */
+    public static String chooseAutoName(String[] usedNames,
+            java.util.Random rnd) {
+        java.util.ArrayList<String> pool =
+                new java.util.ArrayList<String>();
+        for (int i = 0; i < RANDOM_PANEL_NAMES.length; i++) {
+            pool.add(RANDOM_PANEL_NAMES[i]);
+        }
+        java.util.Random r = rnd == null ? new java.util.Random() : rnd;
+        while (!pool.isEmpty()) {
+            int pick = r.nextInt(pool.size());
+            String cand = pool.remove(pick);
+            if (!isNameTaken(cand, usedNames, -1)) return cand;
+        }
+        return null;
+    }
+
+    // ---------- Transkrip bersama (v3.9) ----------
+    //
+    // Satu transkrip bersama yang dilihat semua panel (pola
+    // "Group Chat": tiap pesan diberi nama pembicara, semua agen
+    // melihat semuanya). Disimpan di disk (DiskusiState) supaya
+    // tiap instance panel di proses berbeda melihat transkrip
+    // terbaru, dan nama panel di-resolve saat tampil (ganti nama
+    // langsung tercermin di semua tempat).
+
+    /** Transkrip ruangan: entri tersimpan paling banyak. */
+    public static final int MAX_TRANSCRIPT_ENTRIES = 50;
+
+    /** Teks transkrip yang diteruskan ke panel (ringkasan /
+     *  giliran berikut) paling banyak (karakter). */
+    public static final int MAX_TRANSCRIPT_FORWARD_CHARS = 4000;
+
+    /** v3.9: baca jawaban kosong berturut-turut (AI tidak sedang
+     *  menjawab) sebelum poll dinyatakan GAGAL dengan alasan
+     *  jujur — bukan menunggu diam-diam sampai 150 detik. */
+    public static final int READ_EMPTY_FAIL_COUNT = 3;
+
+    /** KEJUJURAN (ditampilkan juga di UI ruangan):
+     *  - "Kirim" berarti mengetik pesan pengguna sendiri ke kotak
+     *    input panel itu lewat JS lalu menekan tombol kirim — hanya
+     *    atas ketukan pengguna, hanya pesan pengguna sendiri.
+     *  - "Selesai menjawab" adalah HEURISTIK (teks jawaban stabil +
+     *    tidak ada tombol Stop), bukan sinyal resmi situs.
+     *  - Relay/Review meneruskan TEKS jawaban panel sebagai input
+     *    panel berikut — jawaban dibaca dari halaman yang sudah login
+     *    milik pengguna sendiri.
+     */
 
     // ---------- Pemanasan panel (v3.8) ----------
     //
@@ -297,5 +421,83 @@ public final class DiskusiLogic {
                 .replaceAll(" {2,}", " ").trim();
         if (s.length() > 120) s = s.substring(0, 120) + "…";
         return s;
+    }
+
+    // ---------- Alir jawaban antar panel (v3.9) ----------
+
+    /** v3.9: teks giliran estafet — jawaban sebelumnya diteruskan
+     *  APA ADANYA (dipotong jujur), bukan cuma pertanyaan awal. */
+    public static String buildRelayTurnText(String prevAnswer) {
+        return RELAY_PREFIX + "\n\n" + truncateForward(prevAnswer);
+    }
+
+    /** v3.9: teks giliran REVIEW berantai — jawaban sebelumnya
+     *  diteruskan untuk dikoreksi + dibangun di atasnya. */
+    public static String buildReviewTurnText(String prevAnswer) {
+        return REVIEW_PREFIX + "\n\n" + truncateForward(prevAnswer);
+    }
+
+    /** v3.9: urutan review — semua panel login KECUALI sumber,
+     *  urutan tetap. Array kosong bila hanya sumber yang login. */
+    public static int[] reviewOrder(int source, int[] loggedIn) {
+        java.util.ArrayList<Integer> out =
+                new java.util.ArrayList<Integer>();
+        if (loggedIn == null) return new int[0];
+        for (int i = 0; i < loggedIn.length; i++) {
+            if (loggedIn[i] != source) out.add(loggedIn[i]);
+        }
+        int[] r = new int[out.size()];
+        for (int i = 0; i < r.length; i++) r[i] = out.get(i);
+        return r;
+    }
+
+    /** v3.9: susun teks transkrip "Nama:\njawaban" dari entri —
+     *  tiap jawaban dipotong 1000 karakter, total dipotong
+     *  MAX_TRANSCRIPT_FORWARD_CHARS. Entri kosong dilewati.
+     *  Tidak pernah null. */
+    public static String buildTranscriptText(String[] names,
+            String[] texts) {
+        if (names == null || texts == null) return "";
+        StringBuilder sb = new StringBuilder();
+        int n = Math.min(names.length, texts.length);
+        for (int i = 0; i < n; i++) {
+            String name = names[i] == null ? "?" : names[i];
+            String text = texts[i] == null ? "" : texts[i].trim();
+            if (text.isEmpty()) continue;
+            if (text.length() > 1000) {
+                text = text.substring(0, 1000) + "\n[…dipotong…]";
+            }
+            if (sb.length() > 0) sb.append("\n\n");
+            sb.append(name).append(":\n").append(text);
+            if (sb.length() > MAX_TRANSCRIPT_FORWARD_CHARS) {
+                sb.setLength(MAX_TRANSCRIPT_FORWARD_CHARS);
+                sb.append("\n\n[…dipotong, transkrip lebih panjang…]");
+                break;
+            }
+        }
+        return sb.toString();
+    }
+
+    /** v3.9: teks permintaan ringkasan — transkrip (nama:
+     *  jawaban) dipotong ke MAX_TRANSCRIPT_FORWARD_CHARS. */
+    public static String buildSummaryRequest(String transcriptText) {
+        String t = transcriptText == null ? "" : transcriptText.trim();
+        if (t.length() > MAX_TRANSCRIPT_FORWARD_CHARS) {
+            t = t.substring(0, MAX_TRANSCRIPT_FORWARD_CHARS)
+                    + "\n\n[…dipotong, transkrip asli lebih panjang…]";
+        }
+        return "Ringkas diskusi berikut secara singkat dan jelas — "
+                + "poin-poin utama, kesepakatan, dan langkah "
+                + "berikutnya:\n\n" + t;
+    }
+
+    /** v3.9: alasan jujur bila jawaban panel tidak terbaca sesudah
+     *  baca ulang berulang — JANGAN diam ("—") dan jangan salahkan
+     *  proses yang sudah dipanaskan. */
+    public static String describeReadFailure(String panelName) {
+        return panelName + ": jawaban tidak terbaca sesudah "
+                + READ_EMPTY_FAIL_COUNT + "x baca ulang — mungkin DOM "
+                + "halaman berubah atau jawaban belum muncul. Buka tab "
+                + panelName + " untuk melihat jawaban.";
     }
 }
