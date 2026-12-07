@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Muse_Multi-v3.7-4ADE80?style=for-the-badge&logo=android" alt="Muse Multi v3.7">
+  <img src="https://img.shields.io/badge/Muse_Multi-v3.8-4ADE80?style=for-the-badge&logo=android" alt="Muse Multi v3.8">
   <img src="https://img.shields.io/badge/Android-21%2B-3DDC84?style=for-the-badge&logo=android" alt="Android 21+">
   <img src="https://img.shields.io/badge/Target_SDK-28-2563EB?style=for-the-badge" alt="Target SDK 28">
   <a href="https://github.com/Wilykun/APK_MUSE/actions/workflows/build-apk.yml"><img src="https://github.com/Wilykun/APK_MUSE/actions/workflows/build-apk.yml/badge.svg" alt="Build APK"></a>
@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Wilykun/APK_MUSE/releases/download/v3.7/Muse-Multi-v3.7-release.apk"><img src="https://img.shields.io/badge/Download-APK_v3.7-4ADE80?style=for-the-badge&logo=android" alt="Download APK v3.7"></a>
+  <a href="https://github.com/Wilykun/APK_MUSE/releases/download/v3.8/Muse-Multi-v3.8-release.apk"><img src="https://img.shields.io/badge/Download-APK_v3.8-4ADE80?style=for-the-badge&logo=android" alt="Download APK v3.8"></a>
   <a href="https://github.com/Wilykun/APK_MUSE/releases/latest"><img src="https://img.shields.io/badge/Releases-Lihat_Terbaru-2563EB?style=for-the-badge&logo=github" alt="Lihat Release Terbaru"></a>
 </p>
 
@@ -32,11 +32,11 @@
 
 |  |  |
 |---|---|
-| **Versi terbaru** | v3.7 |
+| **Versi terbaru** | v3.8 |
 | **Ukuran** | ±12 MB |
 | **Android** | 21+ • Target SDK 28 |
 | **Paket** | `com.wily.musemulti` |
-| **SHA-256** | `068b32c3ee4d5edfc1c901902112f413cd37a84dd69dcb8d9cf998fd6e8b7fc6` |
+| **SHA-256** | `02dcd0ce3066764209a6c7d1554677f0aa759e22f8483df1663433a3ed3e8150` |
 
 ## Fitur
 
@@ -72,7 +72,7 @@
 
 ## Cara install
 
-1. Download APK v3.7 di atas
+1. Download APK v3.8 di atas
 2. Izinkan "Install dari sumber tak dikenal" di HP
 3. Ketuk APK → Install
 4. Update ke versi baru: install langsung menimpa versi lama, **login tidak hilang** (jangan uninstall dulu)
@@ -130,6 +130,7 @@ Box **Token Gratis** di Statistik = total semua akun login; box **Total Token Ta
 
 | Versi | Tanggal | Yang baru |
 |---|---|---|
+| **v3.8** | 7 Des 2026 | Diskusi diperbaiki: panel dipanaskan otomatis sebelum kirim + tema WebView ikut mode aplikasi + dialog pilihan terbaca + komposer kosong setelah kirim + kartu hasil tampil penuh + stempel sync token |
 | **v3.7** | 7 Des 2026 | Isolasi proses per profil + Ruangan Diskusi AI + kunci PIN + cadangan + shortcut + buka tautan |
 | **v3.6** | 7 Des 2026 | Fix VPN tidak konek (failover cepat + server mati dilewati) + halaman ikut tema + tutorial proxy gratis |
 | **v3.5** | 7 Des 2026 | VPN gratis USA (VPNGate + pilih negara + failover) + token auto-sync latar belakang ~15 menit |
