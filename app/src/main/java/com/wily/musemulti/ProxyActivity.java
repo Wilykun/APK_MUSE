@@ -100,6 +100,9 @@ public class ProxyActivity extends Activity {
     private int MUTED;
     private int RED;
     private int AMBER;
+    // v3.7: BIRU untuk langkah-langkah tutorial (KIND_STEPS) — gelap
+    // 0xFF60A5FA / terang 0xFF2563EB (kontras terbaca di dua tema).
+    private int BLUE;
     private int RED_BORDER;
     private int RED_BG;
     private int PRIMARY_BTN_TEXT;
@@ -151,6 +154,7 @@ public class ProxyActivity extends Activity {
             GREEN_DEEP = 0xFF0F2A1E; TEXT = 0xFFEAFFF3; MUTED = 0xFFA9C6B4;
             RED = 0xFFF87171; RED_BORDER = 0xFF7A3A3A; RED_BG = 0xFF3A0F0F;
             AMBER = 0xFFFBBF24;
+            BLUE = 0xFF60A5FA;
             PRIMARY_BTN_TEXT = 0xFF052E16;
         } else {
             BG = 0xFFF2F5F2;
@@ -159,6 +163,7 @@ public class ProxyActivity extends Activity {
             GREEN_DEEP = 0xFFDCFCE7; TEXT = 0xFF0F1F16; MUTED = 0xFF4B6355;
             RED = 0xFFDC2626; RED_BORDER = 0xFFE5A3A3; RED_BG = 0xFFFEE2E2;
             AMBER = 0xFFD97706;
+            BLUE = 0xFF2563EB;
             PRIMARY_BTN_TEXT = 0xFFFFFFFF;
         }
     }
@@ -1067,6 +1072,23 @@ public class ProxyActivity extends Activity {
     /** Kartu lipat tutorial (isi dari ProxyTutorial.java). Judul
      *  diketuk untuk buka/tutup; link URL diketuk membuka browser.
      *  Rapi 390px: teks wrap, ukuran 12–13sp. */
+    /**
+     * v3.7 (permintaan Wily, 7 Des 2026 ~11:07 WIB): TATA LETAK
+     * tutorial DIRAPIKAN supaya nyaman dibaca di HP 390px — pola kartu
+     * lipat TETAP, ISI TIDAK DIUBAH, hanya tampilan:
+     *  - Tiap bagian punya IKON SVG + WARNA sesuai konteks: HIJAU =
+     *    daftar gratis / langkah aman (Cara 1), BIRU = langkah-langkah
+     *    (Cara 2, Cara Tambah Node), AMBER = peringatan.
+     *  - Judul bagian jelas (ikon chip 32dp + judul warna konteks),
+     *    pemisah antar-bagian (garis + jarak 16dp) supaya tidak
+     *    menumpuk.
+     *  - Isi: tiap paragraf TextView sendiri, warna TEXT (bukan
+     *    MUTED), jarak baris 4dp, jarak antar-paragraf 6dp.
+     *  - Baris "• Jangan..." (dilarang/berisiko) = strip kiri MERAH
+     *    + teks merah; "PENTING:..." = strip kiri AMBER + teks amber;
+     *    baris perintah terminal = latar CARD2 (seperti kode).
+     *  - Tautan: baris sendiri dengan ikon tautan + area ketuk lega.
+     */
     private LinearLayout buildTutorialCard() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -1076,6 +1098,14 @@ public class ProxyActivity extends Activity {
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView headerIcon = new ImageView(this);
+        headerIcon.setImageResource(R.drawable.ic_proxy);
+        headerIcon.setColorFilter(GREEN);
+        LinearLayout.LayoutParams hiLp = new LinearLayout.LayoutParams(
+                dp(24), dp(24));
+        hiLp.setMargins(0, 0, dp(8), 0);
+        headerIcon.setLayoutParams(hiLp);
+        header.addView(headerIcon);
         TextView title = new TextView(this);
         title.setText(ProxyTutorial.TITLE);
         title.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
@@ -1111,35 +1141,192 @@ public class ProxyActivity extends Activity {
         ProxyTutorial.Section[] sections = ProxyTutorial.sections();
         for (int i = 0; i < sections.length; i++) {
             ProxyTutorial.Section s = sections[i];
-            TextView st = new TextView(this);
-            st.setText(s.title);
-            st.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            st.setTextSize(13);
-            st.setTextColor(TEXT);
-            st.setPadding(0, i == 0 ? 0 : dp(12), 0, dp(4));
-            tutorialContent.addView(st);
-            TextView body = new TextView(this);
-            body.setText(s.body);
-            body.setTypeface(Typeface.MONOSPACE);
-            body.setTextSize(12);
-            body.setTextColor(MUTED);
-            tutorialContent.addView(body);
+            if (i > 0) {
+                // Pemisah antar-bagian: garis + jarak lega (16dp).
+                View div = new View(this);
+                div.setBackgroundColor(BORDER);
+                LinearLayout.LayoutParams divLp =
+                        new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+                divLp.setMargins(0, dp(4), 0, dp(16));
+                div.setLayoutParams(divLp);
+                tutorialContent.addView(div);
+            }
+            tutorialContent.addView(buildTutorialSectionHeader(s));
+            // Isi: tiap paragraf TextView sendiri (tidak menumpuk).
+            String[] paras = ProxyTutorial.paragraphs(s.body);
+            for (int p = 0; p < paras.length; p++) {
+                tutorialContent.addView(buildTutorialLine(paras[p]));
+            }
             for (int j = 0; j < s.links.length; j++) {
-                TextView link = new TextView(this);
-                link.setText(s.links[j]);
-                link.setTypeface(Typeface.MONOSPACE);
-                link.setTextSize(12);
-                link.setTextColor(GREEN);
-                link.setLinkTextColor(GREEN);
-                link.setAutoLinkMask(Linkify.WEB_URLS);
-                link.setMovementMethod(
-                        LinkMovementMethod.getInstance());
-                link.setPadding(0, dp(4), 0, 0);
-                tutorialContent.addView(link);
+                tutorialContent.addView(buildTutorialLinkRow(s.links[j]));
             }
         }
         card.addView(tutorialContent);
         return card;
+    }
+
+    /** Warna konteks bagian tutorial (lihat ProxyTutorial.kind). */
+    private int tutorialKindColor(int kind) {
+        if (kind == ProxyTutorial.KIND_FREE) return GREEN;
+        if (kind == ProxyTutorial.KIND_WARNING) return AMBER;
+        return BLUE; // KIND_STEPS
+    }
+
+    /** Ikon SVG konteks bagian tutorial. */
+    private int tutorialKindIcon(ProxyTutorial.Section s) {
+        if (s.kind == ProxyTutorial.KIND_FREE) return R.drawable.ic_check;
+        if (s.kind == ProxyTutorial.KIND_WARNING) {
+            return R.drawable.ic_warning;
+        }
+        if (s.title != null && s.title.contains("TAMBAH")) {
+            return R.drawable.ic_plus;
+        }
+        return R.drawable.ic_desktop;
+    }
+
+    /** Baris judul bagian: chip ikon 32dp + judul warna konteks. */
+    private LinearLayout buildTutorialSectionHeader(
+            ProxyTutorial.Section s) {
+        int color = tutorialKindColor(s.kind);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowLp.setMargins(0, 0, 0, dp(10));
+        row.setLayoutParams(rowLp);
+
+        ImageView chip = new ImageView(this);
+        chip.setImageResource(tutorialKindIcon(s));
+        chip.setColorFilter(color);
+        chip.setPadding(dp(5), dp(5), dp(5), dp(5));
+        GradientDrawable chipBg = new GradientDrawable();
+        chipBg.setColor((color & 0x00FFFFFF) | 0x26000000);
+        chipBg.setStroke(dp(1), color);
+        chipBg.setCornerRadius(dp(8));
+        chip.setBackground(chipBg);
+        LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
+                dp(32), dp(32));
+        chipLp.setMargins(0, 0, dp(10), 0);
+        chip.setLayoutParams(chipLp);
+        row.addView(chip);
+
+        TextView st = new TextView(this);
+        st.setText(s.title);
+        st.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        st.setTextSize(13);
+        st.setTextColor(color);
+        st.setLineSpacing(dp(2), 1f);
+        st.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(st);
+        return row;
+    }
+
+    /** Satu baris isi tutorial — gaya ikut klasifikasinya. */
+    private View buildTutorialLine(String line) {
+        int kind = ProxyTutorial.lineKind(line);
+        if (kind == ProxyTutorial.LINE_COMMAND) {
+            // Baris perintah terminal: latar CARD2 seperti kode.
+            TextView cmd = new TextView(this);
+            cmd.setText(line);
+            cmd.setTypeface(Typeface.MONOSPACE);
+            cmd.setTextSize(12);
+            cmd.setTextColor(TEXT);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(CARD2);
+            bg.setCornerRadius(dp(4));
+            cmd.setBackground(bg);
+            cmd.setPadding(dp(8), dp(6), dp(8), dp(6));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(0, 0, 0, dp(6));
+            cmd.setLayoutParams(lp);
+            return cmd;
+        }
+        if (kind == ProxyTutorial.LINE_FORBIDDEN
+                || kind == ProxyTutorial.LINE_IMPORTANT) {
+            // Dilarang (merah) / penting (amber): strip kiri warna +
+            // teks warna konteks — langsung terlihat tanpa dibaca penuh.
+            int color = kind == ProxyTutorial.LINE_FORBIDDEN
+                    ? RED : AMBER;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            View strip = new View(this);
+            strip.setBackgroundColor(color);
+            LinearLayout.LayoutParams stripLp =
+                    new LinearLayout.LayoutParams(dp(4),
+                            ViewGroup.LayoutParams.MATCH_PARENT);
+            strip.setLayoutParams(stripLp);
+            row.addView(strip);
+            TextView tv = new TextView(this);
+            tv.setText(line);
+            tv.setTypeface(Typeface.MONOSPACE);
+            tv.setTextSize(12);
+            tv.setTextColor(color);
+            tv.setLineSpacing(dp(4), 1f);
+            LinearLayout.LayoutParams tvLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            tvLp.setMargins(dp(8), 0, 0, 0);
+            tv.setLayoutParams(tvLp);
+            row.addView(tv);
+            LinearLayout.LayoutParams rowLp =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+            rowLp.setMargins(0, 0, 0, dp(6));
+            row.setLayoutParams(rowLp);
+            return row;
+        }
+        // Normal: teks warna TEXT (terbaca), jarak baris lega.
+        TextView tv = new TextView(this);
+        tv.setText(line);
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setTextSize(12);
+        tv.setTextColor(TEXT);
+        tv.setLineSpacing(dp(4), 1f);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, 0, 0, dp(6));
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
+    /** Satu tautan: ikon tautan + URL, area ketuk lega (10dp). */
+    private LinearLayout buildTutorialLinkRow(String url) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView ic = new ImageView(this);
+        ic.setImageResource(R.drawable.ic_link);
+        ic.setColorFilter(GREEN);
+        LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(
+                dp(16), dp(16));
+        icLp.setMargins(0, 0, dp(8), 0);
+        ic.setLayoutParams(icLp);
+        row.addView(ic);
+        TextView link = new TextView(this);
+        link.setText(url);
+        link.setTypeface(Typeface.MONOSPACE);
+        link.setTextSize(12);
+        link.setTextColor(GREEN);
+        link.setLinkTextColor(GREEN);
+        link.setAutoLinkMask(Linkify.WEB_URLS);
+        link.setMovementMethod(LinkMovementMethod.getInstance());
+        link.setPadding(0, dp(10), 0, dp(10));
+        link.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(link);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowLp.setMargins(0, dp(2), 0, 0);
+        row.setLayoutParams(rowLp);
+        return row;
     }
 
     // ---------- Helper UI (gaya sama seperti MainActivity) ----------

@@ -35,26 +35,87 @@ package com.wily.musemulti;
  * pernah ketik password di halaman BUKAN HTTPS lewat proxy; jangan
  * pakai proxy gratis untuk bank/pembayaran; proxy gratis cepat
  * mati — itu bukan bug aplikasi.
+ *
+ * v3.7 (tambahan Wily, 7 Des 2026 ~11:07 WIB): TATA LETAK tutorial
+ * dirapikan — tiap bagian punya JENIS (kind) + ikon SVG + warna
+ * sesuai konteks (HIJAU = daftar gratis / langkah aman, BIRU =
+ * langkah-langkah, KUNING/AMBER = peringatan, MERAH = yang
+ * dilarang/berisiko) dan tiap baris isi diklasifikasikan
+ * (lineKind) supaya peringatan/penting/baris perintah tampil
+ * beda. ISI tutorial TIDAK DIUBAH — hanya jenis, ikon, warna,
+ * dan spasi (lihat ProxyActivity.buildTutorialCard).
  */
 public final class ProxyTutorial {
 
     private ProxyTutorial() {}
+
+    /** Jenis bagian tutorial (untuk ikon + warna di UI). */
+    public static final int KIND_FREE = 0;
+    public static final int KIND_STEPS = 1;
+    public static final int KIND_WARNING = 2;
+
+    /** Jenis satu baris isi (untuk aksen di UI). */
+    public static final int LINE_NORMAL = 0;
+    public static final int LINE_FORBIDDEN = 1;
+    public static final int LINE_IMPORTANT = 2;
+    public static final int LINE_COMMAND = 3;
+
+    /**
+     * Klasifikasikan satu baris isi tutorial. "• Jangan..." =
+     * dilarang/berisiko (MERAH); "PENTING:..." = penting (AMBER);
+     * baris perintah terminal ("sudo ...", "http_access ...") =
+     * perintah (latar beda). Selain itu NORMAL. Tidak pernah
+     * mengubah teks — hanya klasifikasi untuk tampilan.
+     */
+    public static int lineKind(String line) {
+        if (line == null) return LINE_NORMAL;
+        String t = line.trim();
+        if (t.startsWith("• Jangan")) return LINE_FORBIDDEN;
+        if (t.startsWith("PENTING:")) return LINE_IMPORTANT;
+        if (t.startsWith("sudo ") || t.startsWith("sudo\t")
+                || t.startsWith("http_access")) return LINE_COMMAND;
+        return LINE_NORMAL;
+    }
+
+    /**
+     * Pecah isi bagian menjadi paragraf/baris (pemisah "\n"),
+     * kosong dibuang, spasi luar dibuang. Urutan dipertahankan.
+     */
+    public static String[] paragraphs(String body) {
+        if (body == null) return new String[0];
+        String[] raw = body.split("\n");
+        java.util.ArrayList<String> out =
+                new java.util.ArrayList<String>();
+        for (int i = 0; i < raw.length; i++) {
+            String t = raw[i].trim();
+            if (!t.isEmpty()) out.add(t);
+        }
+        return out.toArray(new String[0]);
+    }
 
     /** Judul kartu lipat di halaman Proxy. */
     public static final String TITLE =
             "TUTORIAL: CARA MEMBUAT PROXY SENDIRI (GRATIS)";
 
     /** Satu bagian tutorial: judul + isi + link (URL, ditampilkan
-     *  sebagai baris sendiri dan bisa diketuk membuka browser). */
+     *  sebagai baris sendiri dan bisa diketuk membuka browser) +
+     *  jenis (KIND_FREE/KIND_STEPS/KIND_WARNING — ikon + warna). */
     public static final class Section {
         public final String title;
         public final String body;
         public final String[] links;
+        public final int kind;
 
-        public Section(String title, String body, String[] links) {
+        public Section(String title, String body, String[] links,
+                int kind) {
             this.title = title;
             this.body = body;
             this.links = links == null ? new String[0] : links;
+            this.kind = kind;
+        }
+
+        public Section(String title, String body, String[] links) {
+            this(title, body, links, KIND_STEPS);
         }
     }
 
@@ -85,7 +146,8 @@ public final class ProxyTutorial {
                                 "https://www.sslproxies.org/",
                                 "https://geonode.com/free-proxy-list",
                                 "https://hidemy.name/en/proxy-list/"
-                        }),
+                        },
+                        KIND_FREE),
                 new Section(
                         "CARA 2 — PROXY SENDIRI DI VPS GRATIS "
                                 + "(LEBIH AMAN, MILIK SENDIRI)",
@@ -125,7 +187,8 @@ public final class ProxyTutorial {
                                 + "dengan acl IP sendiri.",
                         new String[]{
                                 "https://www.oracle.com/cloud/free/"
-                        }),
+                        },
+                        KIND_STEPS),
                 new Section(
                         "CARA TAMBAH NODE DI APLIKASI",
                         "TAMBAH NODE → isi Label (bebas), Region "
@@ -160,7 +223,8 @@ public final class ProxyTutorial {
                                 + "• Kredensial node hanya tersimpan "
                                 + "di HP ini, tidak pernah dikirim "
                                 + "ke mana pun.",
-                        new String[0])
+                        new String[0],
+                        KIND_WARNING)
         };
     }
 

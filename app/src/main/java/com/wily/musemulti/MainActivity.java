@@ -290,6 +290,34 @@ public class MainActivity extends Activity {
     // punya jumlah). Keduanya idempotent.
     public static final String KEY_MIGRATED_V30_COOKIE_DEDUP = "migrated_v30_cookie_dedup";
     public static final String KEY_MIGRATED_V30_FREE_TOKEN_COUNT = "migrated_v30_free_token_count";
+    // v3.7 (ISOLASI): true sesudah cookie tersimpan profil ini
+    // diimpor SEKALI ke folder data WebView prosesnya sendiri
+    // (:spaceN). Sesudah itu BrowserActivity terisolasi TIDAK LAGI
+    // menukar cookie — sesi hidup di foldernya sendiri.
+    // JANGAN disalin copyProfilePrefs (slot yang dipakai ulang
+    // harus impor ulang cookie profilnya sendiri, bukan mewarisi
+    // sesi profil yang dihapus).
+    public static final String KEY_V37_MIGRATED = "v37_isolated_migrated";
+    // v3.7 (RESET COOKIE profil terisolasi): MainActivity hanya
+    // menulis flag ini + broadcast hapus — CookieManager proses
+    // utama TIDAK BOLEH disentuh (bukan cookie profil itu).
+    // BrowserActivity terisolasi mengonsumsi flag ini saat dibuka
+    // (hapus cookie di prosesnya sendiri) atau langsung bila hidup.
+    public static final String KEY_RESET_REQUESTED = "reset_requested";
+    // v3.7: broadcast hapus sesi profil (dipakai reset + hapus akun).
+    public static final String ACTION_WIPE_PROFILE =
+            "com.wily.musemulti.ACTION_WIPE_PROFILE";
+    public static final String EXTRA_WIPE_PROFILE_ID = "wipe_profile_id";
+    // v3.7: generasi daftar profil (PREF_SETTINGS, naik 1 tiap hapus
+    // profil) — BrowserActivity/DiskusiActivity yang masih hidup
+    // membandingkan generasi saat dibuat vs sekarang di onResume;
+    // bila berubah (id profil bergeser sesudah hapus), browser itu
+    // menutup sendiri supaya tidak menulis cookie ke profil yang
+    // salah (sesi profil k+1 tidak boleh menimpa profil k+2).
+    public static final String KEY_PROFILE_GEN = "profile_generation";
+    // v3.7: request code SAF cadangan/pulihkan profil.
+    private static final int REQ_BACKUP_CREATE = 2001;
+    private static final int REQ_BACKUP_OPEN = 2002;
     // v3.0 (MIKROFON): true sesudah permintaan izin runtime media
     // PERTAMA — dipakai BrowserActivity untuk membedakan "belum pernah
     // ditanya" dari "ditolak permanen" (lihat FileChooserHelper).
@@ -468,6 +496,17 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         resolveTheme();
+        // v3.7: kunci PIN aktif + sesi sudah lewat 3 menit tidak
+        // dipakai -> layar kunci dulu. MainActivity ditutup supaya
+        // tidak ada jalan masuk tanpa kunci; LockActivity membuka
+        // MainActivity lagi sesudah PIN benar.
+        if (LockStore.needsLock(this)) {
+            Intent lock = new Intent(this, LockActivity.class);
+            lock.putExtra(LockActivity.EXTRA_MODE, LockActivity.MODE_UNLOCK);
+            startActivity(lock);
+            finish();
+            return;
+        }
         // v3.5: jadwalkan sinkronisasi token latar belakang
         // (JobScheduler, minimum Android ~15 menit — JUJUR di UI,
         // ini batas Android bukan bug). Idempotent.
@@ -645,11 +684,71 @@ public class MainActivity extends Activity {
         root.addView(bar);
 
         TextView sub = new TextView(this);
-        sub.setText("Profil tanpa batas, satu APK. Pindah akun tanpa logout-login ulang.");
+        // v3.7: jujur soal isolasi — profil 1–7 terisolasi per proses
+        // (sesi tidak bisa bocor); profil 8+ jalan bersama seperti
+        // dulu. HP Android < 9 tidak mendukung isolasi sama sekali.
+        sub.setText(MuseMultiApp.isIsolationSupported()
+                ? "Profil 1–7 terisolasi per proses — sesi tidak bisa bocor antar profil. Profil 8+ jalan bersama seperti dulu."
+                : "HP ini (Android di bawah 9) tidak mendukung isolasi proses — semua profil jalan bersama seperti dulu.");
         sub.setTextSize(13);
         sub.setTextColor(MUTED);
         sub.setPadding(0, 0, 0, dp(14));
         root.addView(sub);
+
+        // v3.7: baris aksi cepat di bawah header — Ruangan Diskusi +
+        // Kunci. Tombol ke-4 di header (390px) TIDAK muat (logo 56dp
+        // + judul + 4 tombol 48dp), jadi di sini: dua tombol 48dp
+        // sebaris, lebar penuh, ikon SVG + warna sesuai konteks.
+        LinearLayout quickRow = new LinearLayout(this);
+        quickRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams quickLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        quickLp.setMargins(0, 0, 0, dp(14));
+        quickRow.setLayoutParams(quickLp);
+
+        Button diskusiBtn = new Button(this);
+        diskusiBtn.setText("RUANGAN DISKUSI");
+        diskusiBtn.setTextSize(12);
+        diskusiBtn.setBackground(outlineBtnBg(GREEN));
+        styleButton(diskusiBtn, GREEN);
+        diskusiBtn.setCompoundDrawablesWithIntrinsicBounds(
+                icon(R.drawable.ic_group, GREEN), null, null, null);
+        diskusiBtn.setCompoundDrawablePadding(dp(6));
+        LinearLayout.LayoutParams diskusiLp = new LinearLayout.LayoutParams(
+                0, dp(48), 1f);
+        diskusiLp.setMargins(0, 0, dp(8), 0);
+        diskusiBtn.setLayoutParams(diskusiLp);
+        diskusiBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                DiskusiActivity.launchRoom(MainActivity.this);
+            }
+        });
+        quickRow.addView(diskusiBtn);
+
+        final Button lockBtn = new Button(this);
+        lockBtn.setText(LockStore.isEnabled(this) ? "KUNCI: AKTIF" : "KUNCI");
+        lockBtn.setTextSize(12);
+        lockBtn.setBackground(outlineBtnBg(
+                LockStore.isEnabled(this) ? AMBER : BORDER));
+        styleButton(lockBtn, LockStore.isEnabled(this) ? AMBER : TEXT);
+        lockBtn.setCompoundDrawablesWithIntrinsicBounds(
+                icon(R.drawable.ic_lock,
+                        LockStore.isEnabled(this) ? AMBER : TEXT),
+                null, null, null);
+        lockBtn.setCompoundDrawablePadding(dp(6));
+        LinearLayout.LayoutParams lockLp = new LinearLayout.LayoutParams(
+                0, dp(48), 1f);
+        lockBtn.setLayoutParams(lockLp);
+        lockBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showLockDialog();
+            }
+        });
+        quickRow.addView(lockBtn);
+        root.addView(quickRow);
 
         // Kartu ringkasan — diisi ulang di buildProfileCards().
         summaryContainer = new LinearLayout(this);
@@ -692,6 +791,59 @@ public class MainActivity extends Activity {
             }
         });
         root.addView(addBtn);
+
+        // v3.7: baris cadangan — di bawah TAMBAH PROFIL. Cadangan HANYA
+        // metadata profil (nama + urutan), TIDAK PERNAH cookie/sesi
+        // (ditulis jelas di dialog + nama file). Pulihkan = tambah
+        // profil dengan nama dari cadangan (sesi tetap kosong — login
+        // ulang per profil).
+        LinearLayout backupRow = new LinearLayout(this);
+        backupRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams backupLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        backupLp.setMargins(0, dp(10), 0, 0);
+        backupRow.setLayoutParams(backupLp);
+
+        Button backupBtn = new Button(this);
+        backupBtn.setText("CADANGKAN");
+        backupBtn.setTextSize(12);
+        backupBtn.setBackground(outlineBtnBg(BORDER));
+        styleButton(backupBtn, TEXT);
+        backupBtn.setCompoundDrawablesWithIntrinsicBounds(
+                icon(R.drawable.ic_refresh, TEXT), null, null, null);
+        backupBtn.setCompoundDrawablePadding(dp(6));
+        LinearLayout.LayoutParams backupBtnLp = new LinearLayout.LayoutParams(
+                0, dp(48), 1f);
+        backupBtnLp.setMargins(0, 0, dp(8), 0);
+        backupBtn.setLayoutParams(backupBtnLp);
+        backupBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                exportBackup();
+            }
+        });
+        backupRow.addView(backupBtn);
+
+        Button restoreBtn = new Button(this);
+        restoreBtn.setText("PULIHKAN");
+        restoreBtn.setTextSize(12);
+        restoreBtn.setBackground(outlineBtnBg(BORDER));
+        styleButton(restoreBtn, TEXT);
+        restoreBtn.setCompoundDrawablesWithIntrinsicBounds(
+                icon(R.drawable.ic_refresh, TEXT), null, null, null);
+        restoreBtn.setCompoundDrawablePadding(dp(6));
+        LinearLayout.LayoutParams restoreBtnLp = new LinearLayout.LayoutParams(
+                0, dp(48), 1f);
+        restoreBtn.setLayoutParams(restoreBtnLp);
+        restoreBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                importBackup();
+            }
+        });
+        backupRow.addView(restoreBtn);
+        root.addView(backupRow);
 
         // v1.9: seksi STATISTIK — di bawah daftar profil + tombol TAMBAH
         // PROFIL, di atas footer disclaimer. Diisi buildStatsSection().
@@ -908,6 +1060,18 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // v3.7: kunci ulang sesudah 3 menit tidak dipakai — cek di
+        // onResume (kembali dari browser / aplikasi lain). touchSession
+        // di bawah memperbarui "terakhir dipakai" supaya sesi tidak
+        // kedaluwarsa di tengah pemakaian.
+        if (LockStore.needsLock(this)) {
+            Intent lock = new Intent(this, LockActivity.class);
+            lock.putExtra(LockActivity.EXTRA_MODE, LockActivity.MODE_UNLOCK);
+            startActivity(lock);
+            finish();
+            return;
+        }
+        LockStore.touchSession(this);
         // SYSTEM auto-detect: kalau tema sistem berubah saat aplikasi
         // dijeda, terapkan ulang dengan recreate().
         if (appliedDark != isDarkTheme()) {
@@ -935,6 +1099,14 @@ public class MainActivity extends Activity {
         // siklus yang sedang jalan dibatalkan (cookie aktif tetap
         // dipulihkan di finally-nya).
         cancelTokenRefresh();
+    }
+
+    // v3.7: tiap sentuhan memperbarui "terakhir dipakai" kunci —
+    // supaya tidak terkunci di tengah pemakaian (batas 3 menit idle).
+    @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        LockStore.touchSession(this);
     }
 
     @Override
@@ -1226,6 +1398,19 @@ public class MainActivity extends Activity {
                                     .applyResult(MainActivity.this,
                                             pid, rest);
                             if (changed) buildProfileCards();
+                            processNextRefreshProfile();
+                            return;
+                        }
+                        // v3.7: profil TERISOLASI = REST saja. Hidden
+                        // WebView proses utama TIDAK BOLEH dipakai untuk
+                        // profil terisolasi — cookie profil itu hidup di
+                        // proses :spaceN-nya, bukan di proses utama, dan
+                        // memulihkan snapshot cookie ke proses utama
+                        // akan menghidupkan kembali kelas bug v2.0
+                        // (sesi bocor lewat cookie swap). REST gagal =
+                        // nilai lama dipertahankan, lanjut profil berikut.
+                        if (Isolation.isIsolatedSlot(pid)
+                                && MuseMultiApp.isIsolationSupported()) {
                             processNextRefreshProfile();
                             return;
                         }
@@ -1979,6 +2164,9 @@ public class MainActivity extends Activity {
         for (int i = 1; i <= getProfileCount(); i++) {
             listContainer.addView(buildCard(i));
         }
+        // v3.7: segarkan shortcut dinamis tiap daftar profil berubah
+        // (tekan lama ikon aplikasi → buka profil langsung).
+        ProfileShortcuts.refresh(this);
     }
 
     /**
@@ -3282,6 +3470,30 @@ public class MainActivity extends Activity {
         chip.setLayoutParams(chipLp);
         card.addView(chip);
 
+        // v3.7: penanda isolasi — jujur di kartu. TERISOLASI: proses
+        // :spaceN, cookie tidak dibagikan antar profil. BERSAMA
+        // (id > 7): berbagi proses utama seperti sebelum v3.7. HP
+        // Android < 9: semua BERSAMA (isolasi tidak didukung).
+        TextView isoView = new TextView(this);
+        if (Isolation.isIsolatedSlot(profileId)
+                && MuseMultiApp.isIsolationSupported()) {
+            isoView.setText("TERISOLASI  •  proses :space" + profileId
+                    + "  •  sesi tidak dibagikan");
+            isoView.setTextColor(GREEN);
+        } else if (Isolation.isIsolatedSlot(profileId)) {
+            isoView.setText("BERSAMA  •  HP ini tidak mendukung isolasi "
+                    + "(Android di bawah 9)");
+            isoView.setTextColor(AMBER);
+        } else {
+            isoView.setText("BERSAMA  •  berbagi proses dengan profil 8+ "
+                    + "(seperti sebelum v3.7)");
+            isoView.setTextColor(AMBER);
+        }
+        isoView.setTypeface(Typeface.MONOSPACE);
+        isoView.setTextSize(10);
+        isoView.setPadding(0, 0, 0, dp(12));
+        card.addView(isoView);
+
         // v2.8 (permintaan Wily, 4 Des 2026 ~13:14 WIB): baris LOGIN/
         // UPTIME HORIZONTAL DIHAPUS dari kartu — diganti baris RIWAYAT
         // LOGIN statis di tempat yang sama (di bawah chip, dekat cookie):
@@ -3343,7 +3555,17 @@ public class MainActivity extends Activity {
                 // v3.0: batalkan refresh token SEBELUM browser dibuka —
                 // refresh tidak boleh lagi menyentuh cookie sesudah ini.
                 cancelTokenRefresh();
-                Intent it = new Intent(MainActivity.this, BrowserActivity.class);
+                // v3.7: profil terisolasi dibuka di activity prosesnya
+                // sendiri (BrowserActivity1..7, :spaceN); legacy tetap
+                // BrowserActivity biasa di proses utama.
+                Class<?> browserCls;
+                try {
+                    browserCls = Class.forName(
+                            Isolation.browserActivityClassName(profileId));
+                } catch (ClassNotFoundException e) {
+                    browserCls = BrowserActivity.class;
+                }
+                Intent it = new Intent(MainActivity.this, browserCls);
                 it.putExtra("profileId", profileId);
                 it.putExtra("profileName", name);
                 startActivity(it);
@@ -3414,14 +3636,34 @@ public class MainActivity extends Activity {
                                         .remove(KEY_LOGIN_SINCE)
                                         .remove(KEY_AVATAR_URL)
                                         .remove(KEY_AVATAR_MANUAL)
+                                        .remove(KEY_V37_MIGRATED)
                                         .apply();
                                 // v1.8: hapus juga file avatar — tampilan
                                 // kembali ke logo "M" (bukan foto akun lama).
                                 ProfileAvatar.deleteAvatar(MainActivity.this, profileId);
-                                // Bersihkan juga cookie WebView yang masih hidup.
-                                CookieManager cm = CookieManager.getInstance();
-                                cm.removeAllCookies(null);
-                                cm.flush();
+                                // v3.7: profil TERISOLASI — CookieManager
+                                // proses utama TIDAK BOLEH disentuh (bukan
+                                // cookie profil itu). Tandai reset + kirim
+                                // broadcast hapus: browser terisolasi yang
+                                // masih hidup menghapus cookienya sendiri
+                                // dan menutup; kalau tidak hidup, flag
+                                // dikonsumsi saat profil dibuka lagi.
+                                if (Isolation.isIsolatedSlot(profileId)
+                                        && MuseMultiApp.isIsolationSupported()) {
+                                    prefs(profileId).edit()
+                                            .putBoolean(KEY_RESET_REQUESTED, true)
+                                            .apply();
+                                    Intent wipe = new Intent(ACTION_WIPE_PROFILE);
+                                    wipe.setPackage(getPackageName());
+                                    wipe.putExtra(EXTRA_WIPE_PROFILE_ID, profileId);
+                                    sendBroadcast(wipe);
+                                } else {
+                                    // Legacy (proses utama): bersihkan juga
+                                    // cookie WebView yang masih hidup.
+                                    CookieManager cm = CookieManager.getInstance();
+                                    cm.removeAllCookies(null);
+                                    cm.flush();
+                                }
                                 Toast.makeText(MainActivity.this,
                                         name + " direset", Toast.LENGTH_SHORT).show();
                                 buildProfileCards();
@@ -3564,6 +3806,29 @@ public class MainActivity extends Activity {
                 .setPositiveButton("Hapus", new android.content.DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(android.content.DialogInterface d, int which) {
+                        // v3.7: hapus sesi proses terisolasi profil ini
+                        // — broadcast (browser yang hidup menghapus
+                        // cookie di prosesnya sendiri lalu menutup) +
+                        // naikkan generasi (browser profil lain yang
+                        // masih hidup menutup sendiri di onResume
+                        // supaya id yang bergeser tidak tertukar).
+                        if (Isolation.isIsolatedSlot(deletedId)
+                                && MuseMultiApp.isIsolationSupported()) {
+                            Intent wipe = new Intent(ACTION_WIPE_PROFILE);
+                            wipe.setPackage(getPackageName());
+                            wipe.putExtra(EXTRA_WIPE_PROFILE_ID, deletedId);
+                            sendBroadcast(wipe);
+                            // Slot terakhir jadi yatim sesudah geser —
+                            // hapus folder data WebView-nya (best-effort,
+                            // sesudah jeda supaya proses sempat mati).
+                            deleteIsolatedWebViewDir(total);
+                        }
+                        getSharedPreferences(PREF_SETTINGS, MODE_PRIVATE)
+                                .edit().putInt(KEY_PROFILE_GEN,
+                                        getSharedPreferences(PREF_SETTINGS,
+                                                MODE_PRIVATE).getInt(
+                                                KEY_PROFILE_GEN, 0) + 1)
+                                .apply();
                         shiftProfilesDown(deletedId, total);
                         Toast.makeText(MainActivity.this,
                                 delName + " dihapus",
@@ -3593,12 +3858,16 @@ public class MainActivity extends Activity {
     }
 
     /** Salin SEMUA data satu profil (cookie, flag, timer, riwayat, URL,
-     *  mode lama, flag migrasi) ke slot profil lain, apa adanya. */
+     *  mode lama, flag migrasi) ke slot profil lain, apa adanya.
+     *  v3.7: KEY_V37_MIGRATED TIDAK disalin — slot yang dipakai ulang
+     *  harus impor ulang cookie profilnya sendiri, bukan mewarisi
+     *  sesi profil yang dihapus / bergeser. */
     private void copyProfilePrefs(int fromId, int toId) {
         SharedPreferences from = prefs(fromId);
         SharedPreferences.Editor e = prefs(toId).edit();
         e.clear();
         for (java.util.Map.Entry<String, ?> en : from.getAll().entrySet()) {
+            if (KEY_V37_MIGRATED.equals(en.getKey())) continue;
             Object v = en.getValue();
             if (v instanceof String) e.putString(en.getKey(), (String) v);
             else if (v instanceof Long) e.putLong(en.getKey(), (Long) v);
@@ -3607,6 +3876,35 @@ public class MainActivity extends Activity {
             else if (v instanceof Float) e.putFloat(en.getKey(), (Float) v);
         }
         e.apply();
+    }
+
+    /**
+     * v3.7: hapus folder data WebView slot terisolasi (best-effort,
+     * sesudah jeda 3 detik supaya proses :spaceN sempat mati sesudah
+     * broadcast wipe). Dipakai hapus profil — slot terakhir jadi
+     * yatim sesudah profil digeser.
+     */
+    private void deleteIsolatedWebViewDir(final int slot) {
+        if (!Isolation.isIsolatedSlot(slot)) return;
+        final java.io.File dir = new java.io.File(getFilesDir().getParent(),
+                Isolation.webViewDataDirName(slot));
+        new android.os.Handler().postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                deleteRecursively(dir);
+            }
+        }, 3000);
+    }
+
+    private static void deleteRecursively(java.io.File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            java.io.File[] kids = f.listFiles();
+            if (kids != null) {
+                for (java.io.File k : kids) deleteRecursively(k);
+            }
+        }
+        f.delete();
     }
 
     /**
@@ -3638,6 +3936,19 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        // v3.7: hasil pemilih file SAF (cadangan / pulihkan).
+        if (requestCode == REQ_BACKUP_CREATE) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                writeBackupToUri(data.getData());
+            }
+            return;
+        }
+        if (requestCode == REQ_BACKUP_OPEN) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                readBackupFromUri(data.getData());
+            }
+            return;
+        }
         if (requestCode != REQ_PICK_AVATAR) return;
         final int pid = pendingAvatarProfile;
         pendingAvatarProfile = -1;
@@ -3668,6 +3979,207 @@ public class MainActivity extends Activity {
                 });
             }
         }).start();
+    }
+
+    /**
+     * v3.7: dialog Kunci (PIN/biometrik, model seed949 LockActivity).
+     * Kunci AKTIF -> tanya: ubah PIN / matikan kunci (minta PIN dulu
+     * lewat LockActivity mode unlock? TIDAK — matikan/ubah langsung
+     * dari sini sesudah PIN lama benar di dialog ini). Sederhana dan
+     * jujur: ubah PIN = buka LockActivity mode setup (PIN lama TIDAK
+     * ditanya — kunci sudah terbuka karena pengguna ada di dalam
+     * aplikasi); matikan = hapus hash PIN (LockStore.disable).
+     * Kunci NONAKTIF -> buka LockActivity mode setup.
+     */
+    private void showLockDialog() {
+        if (!LockStore.isEnabled(this)) {
+            Intent lock = new Intent(this, LockActivity.class);
+            lock.putExtra(LockActivity.EXTRA_MODE, LockActivity.MODE_SETUP);
+            startActivity(lock);
+            return;
+        }
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("Kunci aplikasi aktif")
+                .setMessage("PIN + kunci ulang otomatis sesudah 3 menit "
+                        + "tidak dipakai. Biometrik: "
+                        + (LockStore.isBiometricEnabled(this)
+                                ? "aktif" : "nonaktif")
+                        + ".\n\nLupa PIN = hapus data aplikasi "
+                        + "(tidak ada jalan kembali).")
+                .setPositiveButton("Ubah PIN",
+                        new android.content.DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(
+                                    android.content.DialogInterface d, int w) {
+                                Intent lock = new Intent(MainActivity.this,
+                                        LockActivity.class);
+                                lock.putExtra(LockActivity.EXTRA_MODE,
+                                        LockActivity.MODE_SETUP);
+                                startActivity(lock);
+                            }
+                        })
+                .setNeutralButton("Matikan kunci",
+                        new android.content.DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(
+                                    android.content.DialogInterface d, int w) {
+                                LockStore.disable(MainActivity.this);
+                                Toast.makeText(MainActivity.this,
+                                        "Kunci dimatikan.",
+                                        Toast.LENGTH_SHORT).show();
+                                buildProfileCards();
+                            }
+                        })
+                .setNegativeButton("Tutup", null)
+                .show();
+        themeDialog(dlg);
+    }
+
+    /**
+     * v3.7: CADANGKAN profil — HANYA metadata (id + nama), TIDAK
+     * PERNAH cookie/sesi (ProfileBackup). File dipilih pengguna
+     * lewat pemilih dokumen sistem (SAF, tanpa izin storage).
+     */
+    private void exportBackup() {
+        java.util.ArrayList<ProfileBackup.Entry> entries =
+                new java.util.ArrayList<ProfileBackup.Entry>();
+        for (int i = 1; i <= getProfileCount(); i++) {
+            entries.add(new ProfileBackup.Entry(i, getProfileName(i)));
+        }
+        pendingBackupText = ProfileBackup.buildJson(entries).toString();
+        Intent it = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        it.addCategory(Intent.CATEGORY_OPENABLE);
+        it.setType("application/json");
+        it.putExtra(Intent.EXTRA_TITLE,
+                ProfileBackup.DEFAULT_FILE_NAME);
+        try {
+            startActivityForResult(it, REQ_BACKUP_CREATE);
+        } catch (Exception e) {
+            Toast.makeText(this, "Pemilih dokumen tidak tersedia.",
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private String pendingBackupText = "";
+
+    private void writeBackupToUri(final Uri uri) {
+        final String text = pendingBackupText;
+        pendingBackupText = "";
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                boolean ok = false;
+                try {
+                    java.io.OutputStream out = getContentResolver()
+                            .openOutputStream(uri);
+                    if (out != null) {
+                        out.write(text.getBytes("UTF-8"));
+                        out.close();
+                        ok = true;
+                    }
+                } catch (Exception ignored) {
+                }
+                final boolean done = ok;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        Toast.makeText(MainActivity.this,
+                                done ? "Cadangan tersimpan (hanya nama "
+                                        + "profil — tanpa sesi)."
+                                        : "Gagal menyimpan cadangan.",
+                                Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    /**
+     * v3.7: PULIHKAN profil dari file cadangan — tambah profil baru
+     * untuk tiap entri (nama ikut, sesi tetap kosong — login ulang
+     * per profil). Entri yang namanya sama dengan profil yang sudah
+     * ada dilewati (tidak didobel).
+     */
+    private void importBackup() {
+        Intent it = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        it.addCategory(Intent.CATEGORY_OPENABLE);
+        it.setType("application/json");
+        try {
+            startActivityForResult(it, REQ_BACKUP_OPEN);
+        } catch (Exception e) {
+            Toast.makeText(this, "Pemilih dokumen tidak tersedia.",
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void readBackupFromUri(final Uri uri) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                String text = "";
+                try {
+                    java.io.InputStream in = getContentResolver()
+                            .openInputStream(uri);
+                    if (in != null) {
+                        java.io.ByteArrayOutputStream bos =
+                                new java.io.ByteArrayOutputStream();
+                        byte[] buf = new byte[4096];
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            bos.write(buf, 0, n);
+                        }
+                        in.close();
+                        text = bos.toString("UTF-8");
+                    }
+                } catch (Exception ignored) {
+                }
+                final String content = text;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        applyBackupText(content);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void applyBackupText(String text) {
+        java.util.ArrayList<ProfileBackup.Entry> entries;
+        try {
+            entries = ProfileBackup.parse(text);
+        } catch (ProfileBackup.BackupException e) {
+            Toast.makeText(this, "File cadangan tidak valid: "
+                    + e.getMessage(), Toast.LENGTH_LONG).show();
+            return;
+        }
+        int added = 0;
+        for (ProfileBackup.Entry en : entries) {
+            boolean exists = false;
+            for (int i = 1; i <= getProfileCount(); i++) {
+                if (getProfileName(i).equals(en.name)) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (exists) continue;
+            int n = getProfileCount() + 1;
+            getSharedPreferences(PREF_SETTINGS, MODE_PRIVATE)
+                    .edit().putInt(KEY_PROFILE_COUNT, n).apply();
+            if (en.name != null && !en.name.trim().isEmpty()
+                    && !en.name.equals("Akun Muse " + n)) {
+                prefs(n).edit().putString(KEY_PROFILE_NAME,
+                        en.name.trim()).apply();
+            }
+            added++;
+        }
+        Toast.makeText(this,
+                added > 0
+                        ? added + " profil dipulihkan (tanpa sesi — "
+                                + "login ulang per profil)."
+                        : "Tidak ada profil baru — semua nama sudah ada.",
+                Toast.LENGTH_LONG).show();
+        buildProfileCards();
     }
 
     /**

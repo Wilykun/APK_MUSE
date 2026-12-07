@@ -234,6 +234,17 @@ public class BrowserActivity extends Activity {
     private String chromeUa;
     private int profileId;
     private String profileName;
+    // v3.7: generasi daftar profil saat activity ini dibuat — bila
+    // berubah di onResume (profil dihapus dari halaman awal, id
+    // bergeser), browser ini menutup sendiri supaya tidak menulis
+    // cookie ke profil yang salah.
+    private int createdGeneration = -1;
+    // v3.7: true bila activity ini jalan terisolasi di proses :spaceN
+    // (slot == profileId). Dipakai alur cookie onCreate.
+    private boolean isolatedSession = false;
+    // v3.7: receiver broadcast hapus sesi (reset cookie / hapus akun
+    // dari MainActivity) — didaftar di onCreate, dilepas di onDestroy.
+    private android.content.BroadcastReceiver wipeReceiver;
     private FrameLayout root;
     // Menu hamburger v1.5: panel turun + overlay penutup + item tema.
     private LinearLayout menuPanel;
@@ -1070,12 +1081,54 @@ public class BrowserActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         resolveTheme();
+        // v3.7: kunci PIN aktif + sesi sudah lewat 3 menit -> layar
+        // kunci dulu (browser ditutup; LockActivity membuka halaman
+        // awal lagi sesudah PIN benar).
+        if (LockStore.needsLock(this)) {
+            Intent lock = new Intent(this, LockActivity.class);
+            lock.putExtra(LockActivity.EXTRA_MODE, LockActivity.MODE_UNLOCK);
+            startActivity(lock);
+            finish();
+            return;
+        }
+        // v3.7: isolasi GAGAL di proses Space ini (setDataDirectorySuffix
+        // melempar di MuseMultiApp) -> JANGAN buka WebView, katakan
+        // jujur dan tutup. Jangan pura-pura terisolasi.
+        if (MuseMultiApp.isolationFailed) {
+            Toast.makeText(this,
+                    "HP ini tidak mendukung isolasi proses — browser "
+                            + "tidak dibuka supaya sesi tidak bocor.",
+                    Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
+        createdGeneration = getSharedPreferences(
+                MainActivity.PREF_SETTINGS, MODE_PRIVATE)
+                .getInt(MainActivity.KEY_PROFILE_GEN, 0);
         profileId = getIntent().getIntExtra("profileId", 1);
         profileName = getIntent().getStringExtra("profileName");
         if (profileName == null) profileName = "Akun Muse " + profileId;
         // v2.3: profil ini sedang dibuka di browser — tandai aktif
         // (kartu MainActivity menampilkan "(aktif)" realtime).
         setActiveProfileMarker(profileId);
+        // v3.7: true bila activity ini jalan terisolasi di proses
+        // :spaceN milik profil ini (slot == profileId). Subclass
+        // BrowserActivityN di HP Android < 9 jalan di proses utama
+        // (slot -1) -> false -> alur legacy seperti v3.6.
+        isolatedSession = MuseMultiApp.isIsolationSupported()
+                && Isolation.isIsolatedSlot(profileId)
+                && MuseMultiApp.slotForThisProcess(getApplication())
+                        == profileId;
+        // v3.7: tautan dari aplikasi lain (OpenLinkActivity) — hanya
+        // muse.ai; jadikan URL terakhir profil ini supaya dimuat.
+        String openUrl = getIntent().getStringExtra("open_url");
+        if (openUrl != null && OpenLinkActivity.isMuseAiUrl(openUrl)) {
+            prefs(profileId).edit()
+                    .putString(MainActivity.KEY_LAST_URL, openUrl).apply();
+        }
+        // v3.7: daftar receiver hapus sesi (reset cookie / hapus akun
+        // dari MainActivity).
+        registerWipeReceiver();
 
         root = new FrameLayout(this);
         root.setBackgroundColor(BG);
@@ -1395,11 +1448,14 @@ public class BrowserActivity extends Activity {
         // ~13:46 WIB). Cache + localStorage kini DIPERTAHANKAN supaya
         // halaman dimuat cepat dari cache; isolasi sesi tetap lewat
         // cookie (itu yang menentukan akun login).
-        // Pengecualian: recreate (mis. ganti tema) — CookieManager
-        // sudah berisi cookie profil ini; pulihkan cookie tersimpan
-        // dulu, lalu pulihkan state WebView (URL + riwayat + scroll).
+        // v3.7: profil TERISOLASI — cookie hidup di folder data
+        // WebView proses :spaceN ini, BUKAN di proses utama. TIDAK
+        // ADA cookie swap: sekali impor (migrasi), sesi tidak pernah
+        // lagi dibersihkan/dipulihkan dari snapshot tiap buka.
         final Bundle savedState = savedInstanceState;
-        if (savedState != null) {
+        if (isolatedSession) {
+            startIsolatedSession(savedState);
+        } else if (savedState != null) {
             restoreCookies(profileId, new Runnable() {
                 @Override public void run() {
                     // v3.4: terapkan proxy profil ini dulu — override
@@ -1426,6 +1482,111 @@ public class BrowserActivity extends Activity {
                 }
             });
         }
+    }
+
+    /**
+     * v3.7: mulai sesi profil TERISOLASI (proses :spaceN sendiri).
+     *  - Reset diminta (KEY_RESET_REQUESTED dari MainActivity):
+     *    hapus cookie di proses ini, buang flag + flag migrasi,
+     *    lalu lanjut sebagai slot baru (impor ulang = kosong).
+     *  - Belum pernah migrasi (KEY_V37_MIGRATED false): impor
+     *    SEKALI cookie tersimpan (snapshot v3.6) ke CookieManager
+     *    proses ini — kalau snapshot kosong, bersihkan dulu (slot
+     *    baru / slot bekas profil yang dihapus). Lalu tandai migrasi.
+     *  - Sudah migrasi: JANGAN sentuh cookie — sesi sudah hidup di
+     *    folder data WebView proses ini; langsung terapkan proxy +
+     *    muat URL (atau pulihkan state bila recreate).
+     */
+    private void startIsolatedSession(final Bundle savedState) {
+        final android.content.SharedPreferences p = prefs(profileId);
+        if (p.getBoolean(MainActivity.KEY_RESET_REQUESTED, false)) {
+            clearCookiesOnly(new Runnable() {
+                @Override public void run() {
+                    p.edit().remove(MainActivity.KEY_RESET_REQUESTED)
+                            .remove(MainActivity.KEY_V37_MIGRATED).apply();
+                    importIsolatedCookies(savedState);
+                }
+            });
+            return;
+        }
+        importIsolatedCookies(savedState);
+    }
+
+    private void importIsolatedCookies(final Bundle savedState) {
+        final android.content.SharedPreferences p = prefs(profileId);
+        if (p.getBoolean(MainActivity.KEY_V37_MIGRATED, false)) {
+            // Sudah migrasi — sesi sudah di folder ini.
+            applyProxyThenLoadOrRestore(savedState);
+            return;
+        }
+        final String stored = p.getString(MainActivity.KEY_COOKIES, "");
+        if (stored == null || stored.trim().isEmpty()) {
+            // Slot baru / bekas: bersihkan dulu (folder bisa berisi
+            // sisa sesi profil lama yang menempati slot ini), lalu
+            // tandai migrasi.
+            clearCookiesOnly(new Runnable() {
+                @Override public void run() {
+                    p.edit().putBoolean(MainActivity.KEY_V37_MIGRATED, true)
+                            .apply();
+                    applyProxyThenLoadOrRestore(savedState);
+                }
+            });
+            return;
+        }
+        // Impor sekali: snapshot v3.6 masuk ke CookieManager proses
+        // ini (folder app_webview_spaceN). Sesudah ini cookie TIDAK
+        // LAGI ditukar antar profil.
+        restoreCookies(profileId, new Runnable() {
+            @Override public void run() {
+                p.edit().putBoolean(MainActivity.KEY_V37_MIGRATED, true)
+                        .apply();
+                applyProxyThenLoadOrRestore(savedState);
+            }
+        });
+    }
+
+    private void applyProxyThenLoadOrRestore(final Bundle savedState) {
+        ProxyApply.applyForProfile(BrowserActivity.this, profileId,
+                new Runnable() {
+                    @Override public void run() {
+                        if (savedState != null
+                                && restoreWebViewState(savedState)) {
+                            return;
+                        }
+                        loadCurrentProfileUrl();
+                    }
+                });
+    }
+
+    /** v3.7: receiver hapus sesi (reset cookie / hapus akun). */
+    private void registerWipeReceiver() {
+        android.content.BroadcastReceiver receiver =
+                new android.content.BroadcastReceiver() {
+                    @Override
+                    public void onReceive(android.content.Context context,
+                            Intent intent) {
+                        if (!MainActivity.ACTION_WIPE_PROFILE.equals(
+                                intent.getAction())) return;
+                        int target = intent.getIntExtra(
+                                MainActivity.EXTRA_WIPE_PROFILE_ID, -1);
+                        if (target != profileId) return;
+                        // Hapus cookie di proses ini, lalu tutup browser
+                        // (sesi profil ini sudah tidak ada lagi).
+                        clearCookiesOnly(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (!isFinishing() && !isDestroyed()) {
+                                    finish();
+                                }
+                            }
+                        });
+                    }
+                };
+        wipeReceiver = receiver;
+        android.content.IntentFilter filter =
+                new android.content.IntentFilter(
+                        MainActivity.ACTION_WIPE_PROFILE);
+        registerReceiver(receiver, filter);
     }
 
     // ---------- Tema MALAM/SIANG/SYSTEM (v1.5) ----------
@@ -3789,6 +3950,32 @@ public class BrowserActivity extends Activity {
      *  switching tidak pernah nyangkut true bila ada yang gagal. */
     private void switchProfile(final int targetId) {
         if (switching || targetId == profileId) return;
+        // v3.7: PINDAH PROSES, bukan tukar cookie. Profil target
+        // terisolasi hidup di proses :spaceN-nya sendiri — simpan
+        // cookie profil ini dulu, tutup activity ini, buka activity
+        // target (proses target membaca sesinya sendiri). Cookie swap
+        // in-place HANYA untuk target legacy (id > 7 / HP < API 28).
+        if (Isolation.isIsolatedSlot(targetId)
+                && MuseMultiApp.isIsolationSupported()) {
+            try {
+                saveCookies(profileId);
+            } catch (Exception ignored) {
+            }
+            Class<?> targetCls;
+            try {
+                targetCls = Class.forName(
+                        Isolation.browserActivityClassName(targetId));
+            } catch (ClassNotFoundException e) {
+                targetCls = BrowserActivity.class;
+            }
+            Intent it = new Intent(this, targetCls);
+            it.putExtra("profileId", targetId);
+            it.putExtra("profileName",
+                    MainActivity.getProfileName(this, targetId));
+            startActivity(it);
+            finish();
+            return;
+        }
         switching = true;
         // v1.9: batalkan retry avatar profil lama.
         avatarRetryHandler.removeCallbacks(avatarRetryRunnable);
@@ -4108,6 +4295,14 @@ public class BrowserActivity extends Activity {
 
     // ---------- Lifecycle / Back ----------
 
+    // v3.7: tiap sentuhan memperbarui "terakhir dipakai" kunci —
+    // supaya tidak terkunci di tengah pemakaian (batas 3 menit idle).
+    @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        LockStore.touchSession(this);
+    }
+
     @Override
     protected void onPause() {
         super.onPause();
@@ -4126,6 +4321,29 @@ public class BrowserActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // v3.7: kunci PIN aktif + sesi sudah lewat 3 menit -> layar
+        // kunci dulu (browser ditutup).
+        if (LockStore.needsLock(this)) {
+            Intent lock = new Intent(this, LockActivity.class);
+            lock.putExtra(LockActivity.EXTRA_MODE, LockActivity.MODE_UNLOCK);
+            startActivity(lock);
+            finish();
+            return;
+        }
+        LockStore.touchSession(this);
+        // v3.7: daftar profil berubah saat dijeda (hapus profil, id
+        // bergeser) -> tutup sendiri, jangan menulis cookie ke profil
+        // yang salah.
+        int gen = getSharedPreferences(MainActivity.PREF_SETTINGS, MODE_PRIVATE)
+                .getInt(MainActivity.KEY_PROFILE_GEN, 0);
+        if (createdGeneration >= 0 && gen != createdGeneration) {
+            Toast.makeText(this,
+                    "Daftar profil berubah — browser ini ditutup supaya "
+                            + "sesi tidak tertukar.",
+                    Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
         // v2.1: SYSTEM berubah saat dijeda (perangkat ganti mode gelap)
         // -> nilai gelap berubah -> recreate supaya config night baru
         // berlaku di WebView (login aman di cookie; URL dipulihkan).
@@ -4178,6 +4396,14 @@ public class BrowserActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        // v3.7: lepas receiver hapus sesi.
+        if (wipeReceiver != null) {
+            try {
+                unregisterReceiver(wipeReceiver);
+            } catch (Exception ignored) {
+            }
+            wipeReceiver = null;
+        }
         pickerTimerHandler.removeCallbacks(pickerTimerRunnable);
         avatarRetryHandler.removeCallbacks(avatarRetryRunnable);
         retryHandler.removeCallbacks(retryRunnable);

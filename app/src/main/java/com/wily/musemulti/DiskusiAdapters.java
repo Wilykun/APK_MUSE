@@ -1,0 +1,247 @@
+package com.wily.musemulti;
+
+/**
+ * DiskusiAdapters — adapter JS untuk panel Muse di Ruangan Diskusi
+ * v3.7 (port DiskusiAdapters.kt seed949, HANYA situs Muse —
+ * panel Claude TIDAK ADA di v3.7).
+ *
+ * MURNI Java (tanpa import Android) supaya bisa dites standalone.
+ * Satu file ini satu-satunya tempat yang tahu DOM muse.ai.
+ *
+ * PERINGATAN — FRAGILE: selector di bawah adalah tebakan terbaik
+ * dari struktur DOM umum (textarea / contenteditable, tombol kirim
+ * ber-aria-label, wadah pesan asisten). Pemilik situs bisa mengubah
+ * DOM kapan saja — kalau tombol "Kirim ke semua" berhenti bekerja,
+ * kemungkinan besar DOM berubah, bukan aplikasinya yang rusak.
+ * Fallback yang selalu tersedia: ketik manual di panel itu (panel
+ * tetap WebView biasa). Perbaiki file ini dengan selector baru.
+ *
+ * Strategi (sama seperti seed949):
+ *  - Cari kotak input dengan DAFTAR selector berurutan, ambil yang
+ *    pertama yang terlihat (offsetParent != null).
+ *  - Isi teks dengan native setter (textarea/input, supaya React
+ *    mendeteksinya) atau execCommand('insertText') (contenteditable).
+ *  - Kirim lewat tombol kirim (aria-label) kalau ketemu; kalau
+ *    tidak, fallback tekan Enter di kotak input.
+ *  - Baca pesan asisten terakhir dengan DAFTAR selector berurutan,
+ *    ambil yang terakhir dan panjangnya >= 20 karakter.
+ *  - Deteksi "sedang menjawab" lewat tombol Stop yang terlihat.
+ *
+ * Hasil JS selalu string sederhana:
+ *  - send: "ok" | "ok-enter" | "no-input" | "error:<pesan>"
+ *    (tidak ada "no-send": bila tombol kirim tidak ketemu, fallback
+ *    tekan Enter dan hasilnya "ok-enter" — pengguna tetap bisa kirim
+ *    manual di tab itu bila Enter pun tidak bekerja)
+ *  - readLast: teks pesan ("" kalau tidak ketemu)
+ *  - isGenerating: "1" | "0"
+ */
+public final class DiskusiAdapters {
+
+    private DiskusiAdapters() {}
+
+    /** Kutip string Java menjadi literal string JSON ("..."). */
+    static String jsonQuote(String s) {
+        if (s == null) return "\"\"";
+        StringBuilder sb = new StringBuilder(s.length() + 2);
+        sb.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"': sb.append("\\\""); break;
+                case '\\': sb.append("\\\\"); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                case '\b': sb.append("\\b"); break;
+                case '\f': sb.append("\\f"); break;
+                default:
+                    if (c < 0x20) {
+                        sb.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+                    break;
+            }
+        }
+        sb.append('"');
+        return sb.toString();
+    }
+
+    private static String quoteArray(String[] items) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < items.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(jsonQuote(items[i]));
+        }
+        sb.append(']');
+        return sb.toString();
+    }
+
+    /** JS: isi kotak input dengan teks lalu kirim. */
+    public static String buildSendJs(String textJson,
+            String[] composer, String[] send) {
+        return "(function(){"
+                + "var TEXT=" + textJson + ";"
+                + "var COMPOSER=" + quoteArray(composer) + ";"
+                + "var SEND=" + quoteArray(send) + ";"
+                + "function vis(el){return !!el && el.offsetParent!==null;}"
+                + "try{"
+                + "var box=null;"
+                + "for(var i=0;i<COMPOSER.length;i++){"
+                + "var els=document.querySelectorAll(COMPOSER[i]);"
+                + "for(var j=0;j<els.length;j++){if(vis(els[j])){box=els[j];break;}}"
+                + "if(box)break;"
+                + "}"
+                + "if(!box)return 'no-input';"
+                + "box.focus();"
+                + "if(box.tagName==='TEXTAREA'||box.tagName==='INPUT'){"
+                + "var proto=box.tagName==='TEXTAREA'?window.HTMLTextAreaElement.prototype:window.HTMLInputElement.prototype;"
+                + "var setter=Object.getOwnPropertyDescriptor(proto,'value').set;"
+                + "setter.call(box,TEXT);"
+                + "}else{"
+                + "try{document.execCommand('selectAll',false,null);}catch(e){}"
+                + "var okIns=false;"
+                + "try{okIns=document.execCommand('insertText',false,TEXT);}catch(e){}"
+                + "if(!okIns){box.textContent=TEXT;}"
+                + "}"
+                + "box.dispatchEvent(new Event('input',{bubbles:true}));"
+                + "box.dispatchEvent(new Event('change',{bubbles:true}));"
+                + "for(var k=0;k<SEND.length;k++){"
+                + "var btns=document.querySelectorAll(SEND[k]);"
+                + "for(var m=0;m<btns.length;m++){var b=btns[m];"
+                + "if(vis(b)&&!b.disabled){b.click();return 'ok';}}"
+                + "}"
+                + "var ev=new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true});"
+                + "box.dispatchEvent(ev);"
+                + "return 'ok-enter';"
+                + "}catch(e){return 'error:'+(e&&e.message?e.message:'unknown');}"
+                + "})()";
+    }
+
+    /** JS: teks pesan asisten TERAKHIR, atau "". */
+    public static String buildReadJs(String[] messageSelectors) {
+        return "(function(){"
+                + "var SELS=" + quoteArray(messageSelectors) + ";"
+                + "function txt(el){return (el.innerText||el.textContent||'').trim();}"
+                + "try{"
+                + "for(var i=0;i<SELS.length;i++){"
+                + "var els=document.querySelectorAll(SELS[i]);"
+                + "for(var j=els.length-1;j>=0;j--){var t=txt(els[j]);"
+                + "if(t.length>=20)return t;}"
+                + "}"
+                + "return '';"
+                + "}catch(e){return '';}"
+                + "})()";
+    }
+
+    /** JS: "1" kalau AI sedang menjawab, "0" kalau tidak. */
+    public static String buildGeneratingJs(String[] stopSelectors) {
+        return "(function(){"
+                + "var SELS=" + quoteArray(stopSelectors) + ";"
+                + "try{"
+                + "for(var i=0;i<SELS.length;i++){"
+                + "var els=document.querySelectorAll(SELS[i]);"
+                + "for(var j=0;j<els.length;j++){if(els[j].offsetParent!==null)return '1';}"
+                + "}"
+                + "return '0';"
+                + "}catch(e){return '0';}"
+                + "})()";
+    }
+
+    /** Fallback generik untuk pesan asisten — dipakai di ekor. */
+    private static final String[] GENERIC_MSG = {
+            "[data-message-author-role='assistant']",
+            "[class*='assistant-message']",
+            "article"
+    };
+
+    private static final String[] GENERIC_STOP = {
+            "button[aria-label*='Stop' i]",
+            "button[aria-label*='Berhenti' i]"
+    };
+
+    /** Selector Muse (muse.ai). */
+    private static final String[] MUSE_COMPOSER = {
+            "textarea",
+            "[contenteditable='true']",
+            "div[role='textbox']"
+    };
+
+    private static final String[] MUSE_SEND = {
+            "button[aria-label*='Send' i]",
+            "button[aria-label*='Kirim' i]",
+            "button[type='submit']"
+    };
+
+    private static final String[] MUSE_MESSAGES = {
+            "[class*='assistant']"
+    };
+
+    private static final String[] MUSE_STOP = {
+            "button[aria-label*='Stop' i]"
+    };
+
+    /** JS kirim teks ke panel Muse. */
+    public static String museSendScript(String text) {
+        return buildSendJs(jsonQuote(text), MUSE_COMPOSER, MUSE_SEND);
+    }
+
+    /** JS baca pesan asisten terakhir panel Muse. */
+    public static String museReadLastScript() {
+        String[] all = new String[MUSE_MESSAGES.length + GENERIC_MSG.length];
+        System.arraycopy(MUSE_MESSAGES, 0, all, 0, MUSE_MESSAGES.length);
+        System.arraycopy(GENERIC_MSG, 0, all, MUSE_MESSAGES.length,
+                GENERIC_MSG.length);
+        return buildReadJs(all);
+    }
+
+    /** JS cek panel Muse sedang menjawab. */
+    public static String museIsGeneratingScript() {
+        String[] all = new String[MUSE_STOP.length + GENERIC_STOP.length];
+        System.arraycopy(MUSE_STOP, 0, all, 0, MUSE_STOP.length);
+        System.arraycopy(GENERIC_STOP, 0, all, MUSE_STOP.length,
+                GENERIC_STOP.length);
+        return buildGeneratingJs(all);
+    }
+
+    /**
+     * Buka bungkus hasil evaluateJavascript (selalu string JSON):
+     * "\"ok\"" -> "ok", "null" -> null. Dipakai DiskusiActivity.
+     */
+    public static String unquoteJs(String raw) {
+        if (raw == null || "null".equals(raw)) return null;
+        String s = raw.trim();
+        if (s.length() >= 2 && s.charAt(0) == '"'
+                && s.charAt(s.length() - 1) == '"') {
+            String inner = s.substring(1, s.length() - 1);
+            StringBuilder sb = new StringBuilder(inner.length());
+            for (int i = 0; i < inner.length(); i++) {
+                char c = inner.charAt(i);
+                if (c == '\\' && i + 1 < inner.length()) {
+                    char n = inner.charAt(i + 1);
+                    if (n == 'n') { sb.append('\n'); i++; }
+                    else if (n == 'r') { sb.append('\r'); i++; }
+                    else if (n == 't') { sb.append('\t'); i++; }
+                    else if (n == '"') { sb.append('"'); i++; }
+                    else if (n == '\\') { sb.append('\\'); i++; }
+                    else if (n == 'u' && i + 5 < inner.length()) {
+                        try {
+                            int code = Integer.parseInt(
+                                    inner.substring(i + 2, i + 6), 16);
+                            sb.append((char) code);
+                            i += 5;
+                        } catch (NumberFormatException e) {
+                            sb.append(c);
+                        }
+                    } else {
+                        sb.append(c);
+                    }
+                } else {
+                    sb.append(c);
+                }
+            }
+            return sb.toString();
+        }
+        return s;
+    }
+}

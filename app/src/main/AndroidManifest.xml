@@ -27,10 +27,15 @@
          VPN tidak auto-start sesudah reboot (pengguna yang memulai). -->
     <uses-permission android:name="android.permission.BIND_VPN_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- v3.7: USE_BIOMETRIC (izin normal, API 28+) untuk buka kunci
+         sidik jari/wajah di LockActivity — opsional, PIN tetap jalan
+         tanpa ini. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <application
+        android:name=".MuseMultiApp"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -51,6 +56,121 @@
             android:exported="false"
             android:label="Muse"
             android:configChanges="orientation|screenSize|keyboardHidden" />
+        <!-- v3.7: ISOLASI PROSES (model seed949) — profil 1..7 jalan
+             di prosesnya sendiri (:space1..:space7) dengan folder data
+             WebView sendiri (app_webview_spaceN) lewat
+             WebView.setDataDirectorySuffix di MuseMultiApp.onCreate.
+             CookieManager adalah singleton SE-PROSES, jadi sesi tidak
+             bisa bocor antar profil. Profil id > 7 tetap memakai
+             BrowserActivity biasa di proses utama (legacy, cookie swap
+             seperti v3.6). Di HP Android < 9 (API < 28) suffix tidak
+             ada — subclass ini jalan di proses utama, alur legacy. -->
+        <activity
+            android:name=".BrowserActivity1"
+            android:exported="false"
+            android:label="Muse"
+            android:process=":space1"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity
+            android:name=".BrowserActivity2"
+            android:exported="false"
+            android:label="Muse"
+            android:process=":space2"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity
+            android:name=".BrowserActivity3"
+            android:exported="false"
+            android:label="Muse"
+            android:process=":space3"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity
+            android:name=".BrowserActivity4"
+            android:exported="false"
+            android:label="Muse"
+            android:process=":space4"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity
+            android:name=".BrowserActivity5"
+            android:exported="false"
+            android:label="Muse"
+            android:process=":space5"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity
+            android:name=".BrowserActivity6"
+            android:exported="false"
+            android:label="Muse"
+            android:process=":space6"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity
+            android:name=".BrowserActivity7"
+            android:exported="false"
+            android:label="Muse"
+            android:process=":space7"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <!-- v3.7: Ruangan Diskusi — panel 1..5, tiap panel prosesnya
+             sendiri (:space1..:space5, sama dengan profil 1..5).
+             DiskusiActivity TIDAK didaftarkan (kelas dasar abstrak
+             dalam praktik — hanya subclass yang dibuka). -->
+        <activity
+            android:name=".DiskusiPanel1"
+            android:exported="false"
+            android:label="Ruangan Diskusi"
+            android:process=":space1"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity
+            android:name=".DiskusiPanel2"
+            android:exported="false"
+            android:label="Ruangan Diskusi"
+            android:process=":space2"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity
+            android:name=".DiskusiPanel3"
+            android:exported="false"
+            android:label="Ruangan Diskusi"
+            android:process=":space3"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity
+            android:name=".DiskusiPanel4"
+            android:exported="false"
+            android:label="Ruangan Diskusi"
+            android:process=":space4"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity
+            android:name=".DiskusiPanel5"
+            android:exported="false"
+            android:label="Ruangan Diskusi"
+            android:process=":space5"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <!-- v3.7: layar kunci PIN/biometrik — internal saja, tidak
+             pernah membuat WebView. -->
+        <activity
+            android:name=".LockActivity"
+            android:exported="false"
+            android:label="Kunci"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <!-- v3.7: penerima tautan dari aplikasi lain (ACTION_VIEW
+             http/https + ACTION_SEND teks) — pemilih profil saja,
+             tidak pernah membuat WebView. launchMode singleTask
+             supaya satu tautan tidak menumpuk beberapa pemilih. -->
+        <activity
+            android:name=".OpenLinkActivity"
+            android:exported="true"
+            android:label="Buka di Muse Multi"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
         <!-- v3.4: halaman Proxy — pool node + penetapan per-profil.
              Internal saja (exported=false); dibuka dari MainActivity. -->
         <activity
