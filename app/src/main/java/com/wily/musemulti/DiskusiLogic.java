@@ -53,6 +53,17 @@ public final class DiskusiLogic {
     /** Jawaban dianggap selesai sesudah teks stabil sekian poll. */
     public static final int STABLE_POLLS_TO_DONE = 3;
 
+    /** v3.10: kirim dikonfirmasi masuk ke chat panel — bila tidak
+     *  masuk, kirim diulang sebanyak ini percobaan total (1 kirim
+     *  + 2 ulang) sebelum gagal jujur. */
+    public static final int MAX_SEND_ATTEMPTS = 3;
+    /** v3.10: bila baca jawaban berulang mengembalikan jawaban
+     *  LAMA yang sama (bukan jawaban baru) dan AI tidak sedang
+     *  menjawab, sebanyak ini pengecekan berturut-turut lalu gagal
+     *  jujur — jangan biarkan kartu "Menjawab" menggantung sampai
+     *  timeout 150 detik. */
+    public static final int STALE_POLLS_TO_FAIL = 3;
+
     /** Satu giliran / satu panel paling lama menunggu jawaban (ms). */
     public static final long ANSWER_TIMEOUT_MS = 150_000L;
 
@@ -105,6 +116,13 @@ public final class DiskusiLogic {
         if (n.equals("akun muse")) return true;
         if (n.matches("akun muse \\d+")) return true;
         if (n.startsWith("akun mu")) return true;
+        // v3.10: "Muse" / "Muse N" juga nama default — itu fallback
+        // panelName() di DiskusiState, bukan nama yang dipilih
+        // pengguna. Kalau nama seperti ini pernah tersimpan sebagai
+        // nama profil (mis. disimpan dari dialog ganti nama yang
+        // terisi fallback), panel harus tetap dapat nama acak.
+        if ("muse".equals(n)) return true;
+        if (n.matches("muse \\d+")) return true;
         return false;
     }
 
@@ -277,6 +295,16 @@ public final class DiskusiLogic {
         if ("not-ready".equals(result)) {
             return panelName + ": panel tidak bisa dihidupkan otomatis "
                     + "— buka tab " + panelName + " dulu, lalu coba lagi.";
+        }
+        if ("not-landed".equals(result)) {
+            // v3.10: tombol kirim terklik / Enter terkirim, TAPI
+            // teks tidak muncul di chat panel (klik sintetis
+            // diabaikan halaman, kotak salah, halaman belum siap).
+            // Sudah dicoba ulang MAX_SEND_ATTEMPTS kali — jangan
+            // tandai "Menjawab", gagal jujur dengan sebab benar.
+            return panelName + ": pesan tidak masuk ke chat panel "
+                    + "sesudah " + MAX_SEND_ATTEMPTS + "x coba — buka tab "
+                    + panelName + " dan kirim manual, lalu coba lagi.";
         }
         if ("timeout".equals(result)) {
             return panelName + ": tidak merespons saat mengirim — coba "
@@ -499,5 +527,20 @@ public final class DiskusiLogic {
                 + READ_EMPTY_FAIL_COUNT + "x baca ulang — mungkin DOM "
                 + "halaman berubah atau jawaban belum muncul. Buka tab "
                 + panelName + " untuk melihat jawaban.";
+    }
+
+    /** v3.10: alasan jujur bila baca jawaban berulang hanya
+     *  mengembalikan jawaban LAMA yang sama dan AI tidak sedang
+     *  menjawab — pesan hampir pasti tidak masuk ke chat panel
+     *  (klik kirim sintetis diabaikan), atau AI tidak membalas.
+     *  Ini yang membuat kartu "Menjawab —" menggantung sampai
+     *  timeout 150 detik di v3.9: sekarang gagal cepat sesudah
+     *  STALE_POLLS_TO_FAIL pengecekan. */
+    public static String describeStaleAnswer(String panelName) {
+        return panelName + ": AI tidak menjawab — jawaban yang "
+                + "terbaca masih jawaban lama sesudah "
+                + STALE_POLLS_TO_FAIL + "x cek. Pesan kemungkinan "
+                + "tidak masuk ke chat panel. Buka tab " + panelName
+                + " untuk memeriksa, lalu tekan COBA LAGI.";
     }
 }

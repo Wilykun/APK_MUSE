@@ -204,6 +204,24 @@ public final class DiskusiState {
         return true;
     }
 
+    /** v3.10: HAPUS nama tampil panel (kembali ke nama profil /
+     *  nama acak dari ensurePanelNames). Dipakai dialog ganti nama
+     *  bila pengguna menyimpan nama default ("Muse 4", "Akun Muse
+     *  4") — nama fallback tidak boleh tersimpan sebagai nama
+     *  pilihan, kalau tidak panel tidak pernah dapat nama acak
+     *  (itu sebab chip ke-4 menampilkan "Muse 4" di v3.9). */
+    public static void clearPanelName(Context ctx, int panelIndex) {
+        JSONObject j = load(ctx);
+        JSONObject names = j.optJSONObject("panelNames");
+        if (names == null) return;
+        names.remove(String.valueOf(panelIndex));
+        try {
+            j.put("panelNames", names);
+        } catch (Exception ignored) {
+        }
+        save(ctx, j);
+    }
+
     /** Konteks bersama ("" bila belum diisi). */
     public static String sharedContext(Context ctx) {
         return load(ctx).optString("context", "");

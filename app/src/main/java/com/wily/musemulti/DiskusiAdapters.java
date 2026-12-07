@@ -215,6 +215,60 @@ public final class DiskusiAdapters {
         return buildSendJs(jsonQuote(text), MUSE_COMPOSER, MUSE_SEND);
     }
 
+    /** v3.10: konfirmasi kirim — "1" bila pesan benar-benar masuk
+     *  ke chat panel, "0" bila tidak. Bukti masuk: (a) tombol Stop
+     *  terlihat (AI sedang menjawab), atau (b) kotak chat SUDAH
+     *  KOSONG (teks meninggalkan kotak = terkirim — React
+     *  mengosongkan kotak saat kirim), atau (c) ekor teks terkirim
+     *  (60 karakter terakhir — itu pesan pengguna, karena
+     *  buildSendText menaruh pesan pengguna paling akhir) muncul
+     *  di teks halaman. "0" bila teks masih duduk di kotak chat
+     *  (klik sintetis diabaikan / kotak salah) atau tidak ditemukan
+     *  di mana pun. Ini akar bug v3.9: buildSendJs mengembalikan
+     *  'ok' begitu tombol terklik, tanpa memeriksa pesan masuk
+     *  atau tidak — kartu jadi "Menjawab" padahal AI tidak pernah
+     *  menerima apa-apa. Hanya membaca keberadaan/isi kotak input
+     *  + tombol Stop + teks halaman untuk mencocokkan teks yang
+     *  BARU SAJA dikirim aplikasi sendiri — bukan membaca isi
+     *  chat pengguna. */
+    public static String museSentCheckScript(String sentText) {
+        String tail = sentText == null ? "" : sentText;
+        if (tail.length() > 60) {
+            tail = tail.substring(tail.length() - 60);
+        }
+        tail = tail.replaceAll("\\s+", " ").trim();
+        String esc = jsonQuote(tail);
+        return "(function(){"
+                + "try{"
+                + "var t=" + esc + ";"
+                + "var btns=document.querySelectorAll('button');"
+                + "for(var i=0;i<btns.length;i++){var b=btns[i];"
+                + "if(b.offsetParent!==null){"
+                + "var l=(b.getAttribute('aria-label')"
+                + "||b.textContent||'').toLowerCase();"
+                + "if(l.indexOf('stop')>=0"
+                + "||l.indexOf('berhenti')>=0)return '1';}}"
+                + "var norm=function(s){"
+                + "return (s||'').replace(/\\s+/g,' ').trim();};"
+                + "var comp=null;"
+                + "var ta=document.querySelector('textarea');"
+                + "if(ta&&ta.offsetParent!==null)comp=ta.value;"
+                + "var ce=document.querySelector("
+                + "'[contenteditable=\"true\"]');"
+                + "if(comp==null&&ce&&ce.offsetParent!==null)"
+                + "comp=ce.textContent;"
+                + "if(comp!=null&&t&&t.length>=3"
+                + "&&norm(comp).indexOf(t)>=0)return '0';"
+                + "if(comp!=null&&norm(comp).length===0)return '1';"
+                + "if(t&&t.length>=3){"
+                + "var body=norm(document.body"
+                + "?document.body.innerText:'');"
+                + "return body.indexOf(t)>=0?'1':'0';}"
+                + "return comp!=null?'1':'0';"
+                + "}catch(e){return '0';}"
+                + "})()";
+    }
+
     /**
      * v3.8: JS cek panel SIAP dikirimi — "1" bila ada kotak input
      * chat yang terlihat, "0" bila tidak (halaman belum dimuat /
