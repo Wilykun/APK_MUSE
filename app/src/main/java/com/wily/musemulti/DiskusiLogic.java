@@ -56,6 +56,29 @@ public final class DiskusiLogic {
     /** Perintah baca / cek-mengetik paling lama menunggu balasan. */
     public static final long CMD_TIMEOUT_READ_MS = 8_000L;
 
+    // ---------- Pemanasan panel (v3.8) ----------
+    //
+    // BUG v3.7 (bukti HP Wily 7 Des 2026 ~13:12 WIB + video ~13:15
+    // WIB): kirim ke panel yang prosesnya sudah dimatikan Android
+    // gagal "tidak merespons" — pengguna disuruh buka tab panel itu
+    // dulu secara manual. v3.8: sebelum kirim, panel DIPANASKAN
+    // dulu otomatis (ping -> cek siap -> bangunkan activity bila
+    // mati -> tunggu sampai kotak input chat terlihat), dan Gagal
+    // baru dilaporkan sesudah batas total lewat dengan alasan yang
+    // benar.
+
+    /** Ping panel lain paling lama menunggu "pong". */
+    public static final long WARMUP_PING_TIMEOUT_MS = 1_500L;
+
+    /** Cek "siap" (kotak input terlihat) paling lama menunggu. */
+    public static final long CMD_TIMEOUT_READY_MS = 3_000L;
+
+    /** Jeda antar percobaan ping saat membangunkan panel (ms). */
+    public static final long WARMUP_POLL_MS = 700L;
+
+    /** Batas TOTAL pemanasan satu panel — sesudah ini Gagal. */
+    public static final long WARMUP_TOTAL_MS = 20_000L;
+
     // ---------- Status per panel (kartu hasil) ----------
 
     public static final int STATUS_QUEUE = 0;
@@ -63,6 +86,10 @@ public final class DiskusiLogic {
     public static final int STATUS_ANSWERING = 2;
     public static final int STATUS_DONE = 3;
     public static final int STATUS_FAILED = 4;
+
+    /** v3.8: panel sedang dipanaskan (ping / dibangunkan) sebelum
+     *  kirim — ditampilkan selama warm-up, bukan "Mengirim". */
+    public static final int STATUS_PREPARING = 5;
 
     /** Label status untuk kartu hasil ("Antri", dst). */
     public static String statusLabel(int status) {
@@ -72,8 +99,70 @@ public final class DiskusiLogic {
             case STATUS_ANSWERING: return "Menjawab";
             case STATUS_DONE: return "Selesai";
             case STATUS_FAILED: return "Gagal";
+            case STATUS_PREPARING: return "Menyiapkan…";
             default: return "—";
         }
+    }
+
+    /**
+     * v3.8: saring target kirim ke panel yang LOGIN saja.
+     * requested = index panel yang diminta (@mention / semua),
+     * loggedIn[i] = true bila panel i login. Kembalikan index yang
+     * login saja, urutan tetap. Panel yang belum login TIDAK PERNAH
+     * dikirimi diam-diam — pemanggil menampilkan daftar yang
+     * dilewati. Tidak pernah null.
+     */
+    public static int[] loggedInTargets(int[] requested,
+            boolean[] loggedIn) {
+        java.util.ArrayList<Integer> out =
+                new java.util.ArrayList<Integer>();
+        if (requested == null || loggedIn == null) return new int[0];
+        for (int i = 0; i < requested.length; i++) {
+            int idx = requested[i];
+            if (idx >= 0 && idx < loggedIn.length && loggedIn[idx]) {
+                out.add(idx);
+            }
+        }
+        int[] r = new int[out.size()];
+        for (int i = 0; i < r.length; i++) r[i] = out.get(i);
+        return r;
+    }
+
+    /**
+     * v3.8: pesan jujur per hasil kirim — dipindah dari
+     * DiskusiActivity supaya bisa dites (TestV38). "timeout" di
+     * sini berarti panel SUDAH dipanaskan tapi tidak menjawab
+     * perintah kirim (bukan lagi "proses dimatikan" — itu
+     * "not-ready", dilaporkan hanya sesudah warm-up 20 detik
+     * gagal menghidupkan panel). Jangan diam kalau gagal.
+     */
+    public static String describeSendResult(String panelName,
+            String result) {
+        if ("ok".equals(result) || "ok-enter".equals(result)) {
+            return panelName + ": terkirim.";
+        }
+        if ("no-input".equals(result)) {
+            return panelName + ": kotak chat tidak ketemu — mungkin belum "
+                    + "login. Buka tab " + panelName + " dan login dulu.";
+        }
+        if ("no-send".equals(result)) {
+            return panelName + ": teks terisi tapi tombol kirim tidak "
+                    + "ketemu — tekan Enter / tombol kirim manual di tab "
+                    + panelName + ".";
+        }
+        if ("not-ready".equals(result)) {
+            return panelName + ": panel tidak bisa dihidupkan otomatis "
+                    + "— buka tab " + panelName + " dulu, lalu coba lagi.";
+        }
+        if ("timeout".equals(result)) {
+            return panelName + ": tidak merespons saat mengirim — coba "
+                    + "lagi.";
+        }
+        if (result != null && result.startsWith("error:")) {
+            return panelName + ": gagal ("
+                    + result.substring("error:".length()) + ").";
+        }
+        return panelName + ": hasil tidak dikenal (" + result + ").";
     }
 
     // ---------- @mentions ----------

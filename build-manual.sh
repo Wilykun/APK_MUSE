@@ -25,7 +25,7 @@ $BT/aapt2 link -o $BUILD_DIR/app-unaligned.apk \
   --java $BUILD_DIR/gen \
   --auto-add-overlay \
   --min-sdk-version 21 --target-sdk-version 28 \
-  --version-code 28 --version-name 3.7 \
+  --version-code 29 --version-name 3.8 \
   $BUILD_DIR/compiled.zip
 
 echo "== 3. javac (Java 8 target, android.jar API 34) =="
@@ -70,6 +70,8 @@ javac -encoding UTF-8 -source 8 -target 8 -bootclasspath $ANDROID_JAR \
   $ROOT/app/src/main/java/com/wily/musemulti/DiskusiPanel3.java \
   $ROOT/app/src/main/java/com/wily/musemulti/DiskusiPanel4.java \
   $ROOT/app/src/main/java/com/wily/musemulti/DiskusiPanel5.java \
+  $ROOT/app/src/main/java/com/wily/musemulti/WebDarkMode.java \
+  $ROOT/app/src/main/java/com/wily/musemulti/DialogTheme.java \
   $ROOT/app/src/main/java/com/wily/musemulti/ProfileBackup.java \
   $ROOT/app/src/main/java/com/wily/musemulti/ProfileShortcuts.java \
   $ROOT/app/src/main/java/com/wily/musemulti/OpenLinkActivity.java \
@@ -128,11 +130,11 @@ fi
 source $ROOT/keystore/keystore-pass.env
 $BT/apksigner sign --ks "$KS" --ks-pass "pass:$KS_PASS" --key-pass "pass:$KEY_PASS" \
   --ks-key-alias musemulti \
-  --out $ROOT/output/Muse-Multi-v3.7-release.apk $BUILD_DIR/app-aligned.apk
+  --out $ROOT/output/Muse-Multi-v3.8-release.apk $BUILD_DIR/app-aligned.apk
 
 echo "== 8. verifikasi =="
-$BT/apksigner verify --verbose --print-certs $ROOT/output/Muse-Multi-v3.7-release.apk
-$BT/aapt2 dump badging $ROOT/output/Muse-Multi-v3.7-release.apk
+$BT/apksigner verify --verbose --print-certs $ROOT/output/Muse-Multi-v3.8-release.apk
+$BT/aapt2 dump badging $ROOT/output/Muse-Multi-v3.8-release.apk
 ls -lh $ROOT/output/
-sha256sum $ROOT/output/Muse-Multi-v3.7-release.apk
+sha256sum $ROOT/output/Muse-Multi-v3.8-release.apk
 echo "BUILD OK"

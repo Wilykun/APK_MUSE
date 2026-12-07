@@ -2549,8 +2549,16 @@ public class MainActivity extends Activity {
         // berhasil maupun job latar belakang). BUKAN angka token.
         TextView syncTv = new TextView(this);
         long syncTime = prefs(pid).getLong(KEY_TOKEN_SYNC_TIME, 0);
-        syncTv.setText("Terakhir diperbarui "
-                + ProfileStats.formatSyncTime(syncTime));
+        // v3.8: bila belum pernah sinkron, katakan dengan jujur
+        // ("belum disinkronkan") — bukan "—" diam-diam (bukti video
+        // HP Wily 7 Des 2026: "Terakhir diperbarui —" di kartu
+        // akunzxc padahal tokennya terbaca). Akar masalahnya sudah
+        // diperbaiki di BrowserActivity.storeTokenScanResult (dulu
+        // pindaian DOM saat browsing tidak menulis stempel ini).
+        syncTv.setText(syncTime > 0
+                ? "Terakhir diperbarui "
+                        + ProfileStats.formatSyncTime(syncTime)
+                : "Terakhir diperbarui: belum disinkronkan");
         syncTv.setTextSize(10);
         syncTv.setTextColor(MUTED);
         syncTv.setSingleLine(true);

@@ -397,7 +397,10 @@ public class BrowserActivity extends Activity {
     //  situs — tidak crash, tidak ada error. (Penanda untuk tes Node:
     //  DARK_MODE_JS_BEGIN/END, LIGHT_MODE_JS_BEGIN/END,
     //  DARK_STATE_JS_BEGIN/END)
-    private static final String DARK_MODE_JS =
+    // v3.8: package-visible (bukan private) — dipakai WebDarkMode
+    // (DiskusiActivity) supaya string JS yang SAMA PERSIS dipakai di
+    // semua WebView; JANGAN diduplikasi.
+    static final String DARK_MODE_JS =
             // DARK_MODE_JS_BEGIN
             "(function(){"
             + "function ensureStyle(){var s=document.getElementById('muse-multi-dark');"
@@ -424,7 +427,7 @@ public class BrowserActivity extends Activity {
             + "});window.__mmDarkObs.observe(document.documentElement,{childList:true,subtree:true});}catch(e){}}"
             + "return 'ok';})()";
             // DARK_MODE_JS_END
-    private static final String LIGHT_MODE_JS =
+    static final String LIGHT_MODE_JS =
             // LIGHT_MODE_JS_BEGIN
             "(function(){"
             + "try{var o=window.__mmDarkObs;if(o){o.disconnect();window.__mmDarkObs=null;}}catch(e){}"
@@ -439,7 +442,7 @@ public class BrowserActivity extends Activity {
     // Dipakai guard periodik + applyWebTheme supaya CSS invert HANYA
     // diinjeksikan bila gelap belum terlihat (jangan menumpuk invert di
     // atas native darkening). (Penanda tes Node: DARK_STATE_JS_BEGIN/END)
-    private static final String DARK_STATE_JS =
+    static final String DARK_STATE_JS =
             // DARK_STATE_JS_BEGIN
             "(function(){try{"
             + "var f='';try{f=window.getComputedStyle(document.documentElement).filter||'';}catch(e){}"
@@ -3214,6 +3217,17 @@ public class BrowserActivity extends Activity {
         }
         // v2.4: INFO RESET tambahan — sama seperti gratis.
         if (!xr.isEmpty()) e.putString(MainActivity.KEY_TOKEN_X_RESET, xr);
+        // v3.8: TULIS STEMPEL SINKRONISASI — sebelumnya HANYA jalur
+        // refresh tersembunyi (MainActivity.applyTokenScanResult) +
+        // REST (TokenRestClient.applyResult) yang menulis
+        // KEY_TOKEN_SYNC_TIME; pindaian DOM saat browsing (jalur
+        // ini, yang PALING SERING berhasil) TIDAK menulisnya. Akibat:
+        // kartu profil terisolasi (refresh foreground REST-only, dan
+        // REST sering ditolak 403) menampilkan "Terakhir diperbarui
+        // —" selamanya padahal nilai tokennya terbaca (bukti video
+        // HP Wily 7 Des 2026 ~13:15 WIB). Aturan sama seperti jalur
+        // lain: stempel ditulis bila pindaian ini menemukan nilai.
+        e.putLong(MainActivity.KEY_TOKEN_SYNC_TIME, now);
         e.apply();
     }
 

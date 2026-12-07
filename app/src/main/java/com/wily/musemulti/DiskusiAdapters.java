@@ -186,6 +186,59 @@ public final class DiskusiAdapters {
         return buildSendJs(jsonQuote(text), MUSE_COMPOSER, MUSE_SEND);
     }
 
+    /**
+     * v3.8: JS cek panel SIAP dikirimi — "1" bila ada kotak input
+     * chat yang terlihat, "0" bila tidak (halaman belum dimuat /
+     * belum login / DOM berubah). Hanya membaca KEBERADAAN elemen —
+     * tidak membaca isi chat. Dipakai warm-up sebelum kirim
+     * (CMD_READY).
+     */
+    public static String museInputReadyScript() {
+        return "(function(){"
+                + "var COMPOSER=" + quoteArray(MUSE_COMPOSER) + ";"
+                + "function vis(el){return !!el && el.offsetParent!==null;}"
+                + "try{"
+                + "for(var i=0;i<COMPOSER.length;i++){"
+                + "var els=document.querySelectorAll(COMPOSER[i]);"
+                + "for(var j=0;j<els.length;j++){if(vis(els[j]))return '1';}}"
+                + "return '0';"
+                + "}catch(e){return '0';}"
+                + "})()";
+    }
+
+    /**
+     * v3.8: JS baca DRAF di kotak input panel — teks yang pengguna
+     * ketik sendiri di kotak chat panel tapi belum terkirim,
+     * dipotong 2000 karakter, "" bila kosong. Hanya membaca KOTAK
+     * INPUT — bukan isi chat/pesan. Dipakai saat KIRIM ditekan
+     * dengan kolom diskusi kosong: draf dipindah ke kolom diskusi
+     * supaya pengguna tidak ditegur toast sesudah mengetik di kotak
+     * yang salah.
+     */
+    public static String museComposerDraftScript() {
+        return "(function(){"
+                + "var COMPOSER=" + quoteArray(MUSE_COMPOSER) + ";"
+                + "function vis(el){return !!el && el.offsetParent!==null;}"
+                + "try{"
+                + "var box=null;"
+                + "for(var i=0;i<COMPOSER.length;i++){"
+                + "var els=document.querySelectorAll(COMPOSER[i]);"
+                + "for(var j=0;j<els.length;j++){if(vis(els[j])){box=els[j];break;}}"
+                + "if(box)break;"
+                + "}"
+                + "if(!box)return '';"
+                + "var t='';"
+                + "if(box.tagName==='TEXTAREA'||box.tagName==='INPUT'){"
+                + "t=box.value||'';"
+                + "}else{"
+                + "t=box.innerText||box.textContent||'';"
+                + "}"
+                + "if(t.length>2000)t=t.substring(0,2000);"
+                + "return t;"
+                + "}catch(e){return '';}"
+                + "})()";
+    }
+
     /** JS baca pesan asisten terakhir panel Muse. */
     public static String museReadLastScript() {
         String[] all = new String[MUSE_MESSAGES.length + GENERIC_MSG.length];

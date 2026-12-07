@@ -96,6 +96,31 @@ import java.util.HashMap;
  *    mention dibuang sebelum dikirim.
  *  - Konteks bersama (maks 8000 karakter) + peran per panel
  *    disisipkan ke tiap kiriman.
+ *
+ * v3.8 (7 Des 2026, bukti HP Wily ~13:12 WIB + video 38 detik
+ * ~13:15 WIB):
+ *  - PEMANASAN PANEL: kirim ke panel yang prosesnya dimatikan
+ *    sistem TIDAK LAGI gagal langsung — panel dipanaskan dulu
+ *    otomatis (ping -> cek siap -> bangunkan activity bila mati
+ *    -> tunggu sampai kotak input terlihat, maks 20 detik) dengan
+ *    status "Menyiapkan…"; Gagal baru sesudah batas lewat dengan
+ *    alasan benar ("not-ready"). Berlaku untuk kirim paralel,
+ *    COBA LAGI, koreksi, dan estafet; poll jawaban yang kehilangan
+ *    panel di tengah jalan mencoba pemanasan sekali sebelum gagal.
+ *  - TEMA WEB: panel WebView memakai WebDarkMode (mesin yang SAMA
+ *    dengan BrowserActivity v2.2 — string JS tidak diduplikasi) —
+ *    SYSTEM ikut sistem, MALAM gelap, SIANG terang.
+ *  - DIALOG: semua dialog pilihan memakai DialogTheme (tema
+ *    dialog Material yang sesuai + recolor sesudah layout) — label
+ *    radio "gelap-di-atas-gelap" teratasi.
+ *  - Chip panel: baris bisa digeser, nama lengkap, panel belum
+ *    login berlabel BELUM LOGIN dan TIDAK dikirimi diam-diam.
+ *  - Kartu hasil: daftar vertikal lebar penuh — nama + status
+ *    tidak terpotong di 390px.
+ *  - Komposer dikosongkan sesudah kirim; KIRIM kosong memindah
+ *    draf dari kotak chat panel ke kolom diskusi (bukan menegur).
+ *  - Koreksi: baca jawaban dipanaskan dulu + diulang 2x sebelum
+ *    gagal.
  */
 public class DiskusiActivity extends Activity {
 
@@ -116,6 +141,11 @@ public class DiskusiActivity extends Activity {
     private static final String CMD_SEND = "send";
     private static final String CMD_READ = "read";
     private static final String CMD_GENERATING = "generating";
+    /** v3.8: "ping" -> jawab "pong" (tanpa WebView — proses hidup). */
+    private static final String CMD_PING = "ping";
+    /** v3.8: "ready" -> jawab "ready" (kotak input chat terlihat) /
+     *  "not-ready" (halaman belum dimuat / belum login). */
+    private static final String CMD_READY = "ready";
 
     private static final String EXTRA_TARGET = "target";
     private static final String EXTRA_FROM = "from";
@@ -212,6 +242,9 @@ public class DiskusiActivity extends Activity {
     }
 
     private WebView panelWebView;
+    /** v3.8: penerapan tema gelap/terang ke panel WebView (mesin
+     *  yang sama dengan BrowserActivity — lihat WebDarkMode). */
+    private WebDarkMode webDarkMode;
     private FrameLayout webContainer;
     private ProgressBar progressBar;
     private Button[] tabButtons;
@@ -221,8 +254,8 @@ public class DiskusiActivity extends Activity {
     private Button btnRelay;
     private Button btnStop;
     private Button btnContext;
-    private LinearLayout resultsRow;
-    private HorizontalScrollView resultsScroll;
+    private LinearLayout resultsColumn;
+    private ScrollView resultsScroll;
     private boolean resultsVisible = false;
 
     private int profileCount = 1;
@@ -254,6 +287,9 @@ public class DiskusiActivity extends Activity {
         long startMs = 0L;
         Runnable runnable;
         boolean active = false;
+        /** v3.8: pemanasan sudah dicoba sekali saat panel hilang
+         *  di tengah poll — jangan bangunkan berulang-ulang. */
+        boolean warmupTried = false;
     }
 
     private HashMap<Integer, PanelPoll> polls =
@@ -300,8 +336,19 @@ public class DiskusiActivity extends Activity {
     private String relayLastSnapshot = "";
     private ArrayList<String[]> transcript = new ArrayList<String[]>();
     private Runnable relayPollRunnable;
+    /** v3.8: pemanasan sudah dicoba sekali saat panel estafet
+     *  hilang di tengah giliran (lihat pollRelayAnswer). */
+    private boolean relayWarmupTried = false;
 
     private Handler uiHandler = new Handler(Looper.getMainLooper());
+
+    /** v3.8: Handler pemanasan panel (poll ping / cek siap). */
+    private Handler warmupHandler = new Handler(Looper.getMainLooper());
+
+    /** v3.8: callback pemanasan panel selesai. */
+    private interface ReadyCallback {
+        void onReady(boolean ready);
+    }
 
     private int dp(int v) {
         return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
@@ -323,6 +370,56 @@ public class DiskusiActivity extends Activity {
         return names;
     }
 
+    /** v3.8: true bila panel [index] LOGIN — sinyal definitif v1.5
+     *  (flag halaman DAN cookie penanda login, lihat
+     *  LoginStatus.isProfileLoggedIn). Dipakai untuk: label BELUM
+     *  LOGIN di chip, menyaring target kirim, menonaktifkan chip
+     *  estafet panel yang belum login. */
+    private boolean isPanelLoggedIn(int index) {
+        if (index < 0 || index >= profileCount) return false;
+        try {
+            SharedPreferences pr = MainActivity.profilePrefs(
+                    this, index + 1);
+            return LoginStatus.isProfileLoggedIn(
+                    pr.getString(MainActivity.KEY_COOKIES, ""),
+                    pr.getBoolean(MainActivity.KEY_LOGIN_CONFIRMED,
+                            false));
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    /** v3.8: index panel yang LOGIN (untuk dialog koreksi). */
+    private ArrayList<Integer> loggedInIndices() {
+        ArrayList<Integer> out = new ArrayList<Integer>();
+        for (int i = 0; i < profileCount; i++) {
+            if (isPanelLoggedIn(i)) out.add(i);
+        }
+        return out;
+    }
+
+    /** v3.8: label chip panel — nama lengkap + baris kedua
+     *  "BELUM LOGIN" (kecil, amber) bila panel belum login, supaya
+     *  keadaannya jelas dan namanya tidak ambigu ("Akun Mu..." redup
+     *  tanpa label — bukti video HP Wily 7 Des 2026). */
+    private CharSequence chipLabel(int index) {
+        String name = displayName(index);
+        if (isPanelLoggedIn(index) || index >= profileCount) {
+            return name;
+        }
+        String label = "BELUM LOGIN";
+        android.text.SpannableString ss =
+                new android.text.SpannableString(name + "\n" + label);
+        int start = name.length() + 1;
+        ss.setSpan(new android.text.style.RelativeSizeSpan(0.7f),
+                start, ss.length(),
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        ss.setSpan(new android.text.style.ForegroundColorSpan(AMBER),
+                start, ss.length(),
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return ss;
+    }
+
     private PanelResult resultFor(int index) {
         PanelResult r = results.get(index);
         if (r == null) {
@@ -341,7 +438,7 @@ public class DiskusiActivity extends Activity {
 
         if (!MuseMultiApp.isIsolationSupported()
                 || MuseMultiApp.isolationFailed) {
-            new AlertDialog.Builder(this)
+            AlertDialog isoDlg = DialogTheme.builder(this, isDarkTheme())
                     .setTitle("Isolasi tidak didukung")
                     .setMessage("HP ini tidak mendukung isolasi Ruangan Diskusi "
                             + "(butuh Android 9+). Ruangan tidak dibuka supaya sesi "
@@ -355,6 +452,7 @@ public class DiskusiActivity extends Activity {
                             })
                     .setCancelable(false)
                     .show();
+            DialogTheme.theme(isoDlg, BG, TEXT, GREEN, AMBER);
             return;
         }
 
@@ -413,10 +511,16 @@ public class DiskusiActivity extends Activity {
             return;
         }
         if (tabButtons != null) refreshTabs();
+        // v3.8: tema web ikut tema aplikasi (SYSTEM/MALAM/SIANG) —
+        // terapkan ulang tiap kembali ke ruangan.
+        if (webDarkMode != null) webDarkMode.apply();
     }
 
     @Override
     protected void onPause() {
+        // v3.8: hentikan guard tema web saat dijeda (hemat baterai;
+        // dinyalakan lagi di onResume/apply).
+        if (webDarkMode != null) webDarkMode.cancel();
         LockStore.touchSession(this);
         super.onPause();
     }
@@ -431,6 +535,8 @@ public class DiskusiActivity extends Activity {
             }
             ipcReceiver = null;
         }
+        // v3.8: hentikan guard tema web sebelum WebView dihancurkan.
+        if (webDarkMode != null) webDarkMode.cancel();
         if (panelWebView != null) {
             try {
                 if (webContainer != null) {
@@ -558,20 +664,29 @@ public class DiskusiActivity extends Activity {
         hint.setPadding(dp(12), 0, dp(12), dp(6));
         root.addView(hint);
 
-        // Strip tab (5 panel).
-        LinearLayout tabs = new LinearLayout(this);
-        tabs.setOrientation(LinearLayout.HORIZONTAL);
-        tabs.setPadding(dp(12), 0, dp(12), dp(6));
+        // Strip tab (5 panel) — v3.8: baris BISA DIGESER
+        // (HorizontalScrollView) dengan chip lebar isi, supaya nama
+        // panel tampil LENGKAP ("Hintolge...", "akunbar..." di v3.7
+        // karena 5 chip dipaksa sama lebar di 390px). Chip 2 baris:
+        // nama + "BELUM LOGIN" bila panel belum login (chipLabel).
+        HorizontalScrollView tabScroll = new HorizontalScrollView(this);
+        tabScroll.setHorizontalScrollBarEnabled(false);
+        tabScroll.setPadding(dp(12), 0, dp(12), dp(6));
+        LinearLayout tabRow = new LinearLayout(this);
+        tabRow.setOrientation(LinearLayout.HORIZONTAL);
         tabButtons = new Button[DiskusiLogic.MAX_PANELS];
         for (int i = 0; i < DiskusiLogic.MAX_PANELS; i++) {
             final int index = i;
             Button b = new Button(this);
             b.setTextSize(11);
-            b.setSingleLine(true);
-            b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            b.setSingleLine(false);
+            b.setMaxLines(2);
+            b.setGravity(Gravity.CENTER);
             styleButton(b, TEXT);
+            b.setMinWidth(dp(72));
+            b.setMaxWidth(dp(170));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    0, dp(44), 1f);
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
             if (i > 0) lp.setMargins(dp(4), 0, 0, 0);
             b.setLayoutParams(lp);
             b.setOnClickListener(new View.OnClickListener() {
@@ -588,9 +703,10 @@ public class DiskusiActivity extends Activity {
                 }
             });
             tabButtons[i] = b;
-            tabs.addView(b);
+            tabRow.addView(b);
         }
-        root.addView(tabs);
+        tabScroll.addView(tabRow);
+        root.addView(tabScroll);
 
         // Wadah WebView panel ini + progress.
         FrameLayout frame = new FrameLayout(this);
@@ -613,14 +729,19 @@ public class DiskusiActivity extends Activity {
         frame.addView(progressBar);
         root.addView(frame);
 
-        // Strip hasil per panel (muncul sesudah kirim pertama).
-        resultsScroll = new HorizontalScrollView(this);
-        resultsScroll.setHorizontalScrollBarEnabled(false);
+        // Strip hasil per panel (muncul sesudah kirim pertama) —
+        // v3.8: DAFTAR VERTIKAL lebar penuh (bukan lagi gulir
+        // horizontal kartu 132dp) — nama + status + alasan gagal
+        // tidak lagi terpotong di tepi 390px; tinggi dibatasi 220dp
+        // (lihat rebuildResultsStrip) supaya WebView tetap kebagian
+        // ruang.
+        resultsScroll = new ScrollView(this);
+        resultsScroll.setVerticalScrollBarEnabled(false);
         resultsScroll.setVisibility(View.GONE);
         resultsScroll.setPadding(dp(12), dp(6), dp(12), 0);
-        resultsRow = new LinearLayout(this);
-        resultsRow.setOrientation(LinearLayout.HORIZONTAL);
-        resultsScroll.addView(resultsRow);
+        resultsColumn = new LinearLayout(this);
+        resultsColumn.setOrientation(LinearLayout.VERTICAL);
+        resultsScroll.addView(resultsColumn);
         root.addView(resultsScroll);
 
         // Baris input + tombol kirim.
@@ -728,10 +849,29 @@ public class DiskusiActivity extends Activity {
             st.setUserAgentString(ProfileStats.chromeUserAgent(defUa));
         } catch (Exception ignored) {
         }
+        // v3.8: TEMA WEB — mesin yang SAMA dengan BrowserActivity
+        // (WebDarkMode): SYSTEM ikut sistem, MALAM gelap, SIANG
+        // terang. Terapkan saat halaman selesai dimuat + tiap kembali
+        // (onResume); batalkan guard saat halaman mulai dimuat /
+        // dijeda / dihancurkan.
+        webDarkMode = new WebDarkMode(wv, new WebDarkMode.DarkCheck() {
+            @Override
+            public boolean isDark() {
+                return isDarkTheme();
+            }
+        });
+        webDarkMode.apply();
         wv.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageStarted(WebView view, String url,
+                    android.graphics.Bitmap favicon) {
+                if (webDarkMode != null) webDarkMode.cancel();
+            }
+
             @Override
             public void onPageFinished(WebView view, String url) {
                 progressBar.setVisibility(View.GONE);
+                if (webDarkMode != null) webDarkMode.apply();
             }
 
             @Override
@@ -755,19 +895,25 @@ public class DiskusiActivity extends Activity {
         return wv;
     }
 
-    /** Sorot tab instance ini + perbarui semua label tab. */
+    /** Sorot tab instance ini + perbarui semua label tab. v3.8:
+     *  chip terpilih = hijau; chip panel belum login = nama MUTED +
+     *  baris "BELUM LOGIN" amber (chipLabel) — keadaan terbaca di
+     *  KEDUA tema (dulu "bug gelap pas milih": teks tidak terbaca
+     *  saat dipilih). */
     private void refreshTabs() {
         for (int i = 0; i < tabButtons.length; i++) {
             Button b = tabButtons[i];
-            b.setText(displayName(i));
+            b.setText(chipLabel(i));
             boolean exists = i < profileCount;
             boolean selected = i == panelIndex;
+            boolean logged = isPanelLoggedIn(i);
             GradientDrawable bg = new GradientDrawable();
             bg.setColor(selected ? GREEN_DEEP : CARD);
             bg.setStroke(dp(2), selected ? GREEN : BORDER);
             bg.setCornerRadius(dp(8));
             b.setBackground(bg);
-            b.setTextColor(selected ? GREEN : TEXT);
+            b.setTextColor(selected ? GREEN
+                    : (logged ? TEXT : MUTED));
             b.setEnabled(exists);
             b.setAlpha(exists ? 1f : 0.35f);
         }
@@ -808,7 +954,7 @@ public class DiskusiActivity extends Activity {
         roleLp.setMargins(0, dp(12), 0, 0);
         roleInput.setLayoutParams(roleLp);
         root.addView(roleInput);
-        AlertDialog d = new AlertDialog.Builder(this)
+        AlertDialog d = DialogTheme.builder(this, isDarkTheme())
                 .setTitle("Panel " + displayName(index))
                 .setView(root)
                 .setPositiveButton("Simpan",
@@ -840,7 +986,7 @@ public class DiskusiActivity extends Activity {
                         })
                 .setNegativeButton("Batal", null)
                 .show();
-        themeDialog(d);
+        DialogTheme.theme(d, BG, TEXT, GREEN, AMBER);
     }
 
     /** Dialog konteks bersama + kesimpulan yang disematkan. */
@@ -886,7 +1032,7 @@ public class DiskusiActivity extends Activity {
             pinText.setTextColor(TEXT);
             root.addView(pinText);
         }
-        AlertDialog.Builder b = new AlertDialog.Builder(this)
+        AlertDialog.Builder b = DialogTheme.builder(this, isDarkTheme())
                 .setTitle("Konteks bersama")
                 .setView(root)
                 .setPositiveButton("Simpan",
@@ -915,43 +1061,7 @@ public class DiskusiActivity extends Activity {
                         }
                     });
         }
-        themeDialog(b.show());
-    }
-
-    /** Samakan dialog dengan tema aplikasi. */
-    private void themeDialog(AlertDialog d) {
-        if (d == null) return;
-        try {
-            if (d.getWindow() != null) {
-                d.getWindow().setBackgroundDrawable(
-                        new android.graphics.drawable.ColorDrawable(BG));
-            }
-            android.view.View decor = d.getWindow() != null
-                    ? d.getWindow().getDecorView() : null;
-            if (decor != null) recolorDialogText(decor);
-            android.widget.Button pb =
-                    d.getButton(AlertDialog.BUTTON_POSITIVE);
-            if (pb != null) pb.setTextColor(GREEN);
-            android.widget.Button nb =
-                    d.getButton(AlertDialog.BUTTON_NEGATIVE);
-            if (nb != null) nb.setTextColor(GREEN);
-            android.widget.Button neutral =
-                    d.getButton(AlertDialog.BUTTON_NEUTRAL);
-            if (neutral != null) neutral.setTextColor(AMBER);
-        } catch (Exception ignored) {
-        }
-    }
-
-    private void recolorDialogText(View v) {
-        if (v instanceof TextView) {
-            ((TextView) v).setTextColor(TEXT);
-        }
-        if (v instanceof ViewGroup) {
-            ViewGroup g = (ViewGroup) v;
-            for (int i = 0; i < g.getChildCount(); i++) {
-                recolorDialogText(g.getChildAt(i));
-            }
-        }
+        DialogTheme.theme(b.show(), BG, TEXT, GREEN, AMBER);
     }
 
     // ================= IPC antar-proses =================
@@ -988,6 +1098,21 @@ public class DiskusiActivity extends Activity {
                             @Override
                             public void onResult(boolean generating) {
                                 sendResult(seq, from, generating ? "1" : "0");
+                            }
+                        });
+                    } else if (CMD_PING.equals(cmd)) {
+                        // v3.8: jawab langsung — tanpa WebView.
+                        // "pong" = proses panel ini HIDUP.
+                        sendResult(seq, from, "pong");
+                    } else if (CMD_READY.equals(cmd)) {
+                        // v3.8: "ready" = kotak input chat terlihat
+                        // (halaman sudah dimuat + bisa dikirimi),
+                        // "not-ready" = belum. Hanya membaca
+                        // keberadaan elemen — bukan isi chat.
+                        isInputReadyOwnPanel(new ResultCallback() {
+                            @Override
+                            public void onResult(String result) {
+                                sendResult(seq, from, result);
                             }
                         });
                     }
@@ -1144,18 +1269,207 @@ public class DiskusiActivity extends Activity {
         }
     }
 
+    /** v3.8: "ready" kalau kotak input chat panel ini terlihat
+     *  (halaman sudah dimuat + bisa dikirimi), "not-ready" kalau
+     *  tidak. Hanya membaca keberadaan elemen — bukan isi chat. */
+    private void isInputReadyOwnPanel(final ResultCallback onResult) {
+        WebView wv = panelWebView;
+        if (wv == null) {
+            onResult.onResult("not-ready");
+            return;
+        }
+        try {
+            wv.evaluateJavascript(
+                    DiskusiAdapters.museInputReadyScript(),
+                    new android.webkit.ValueCallback<String>() {
+                        @Override
+                        public void onReceiveValue(String raw) {
+                            String r = DiskusiAdapters.unquoteJs(raw);
+                            onResult.onResult(
+                                    "1".equals(r) ? "ready" : "not-ready");
+                        }
+                    });
+        } catch (Exception e) {
+            onResult.onResult("not-ready");
+        }
+    }
+
+    /** v3.8: baca DRAF di kotak input chat panel ini — teks yang
+     *  pengguna ketik sendiri tapi belum terkirim (maks 2000
+     *  karakter), "" bila kosong. Hanya membaca KOTAK INPUT —
+     *  bukan isi chat/pesan. */
+    private void readOwnComposerDraft(final ResultCallback onResult) {
+        WebView wv = panelWebView;
+        if (wv == null) {
+            onResult.onResult("");
+            return;
+        }
+        try {
+            wv.evaluateJavascript(
+                    DiskusiAdapters.museComposerDraftScript(),
+                    new android.webkit.ValueCallback<String>() {
+                        @Override
+                        public void onReceiveValue(String raw) {
+                            String r = DiskusiAdapters.unquoteJs(raw);
+                            onResult.onResult(r == null ? "" : r);
+                        }
+                    });
+        } catch (Exception e) {
+            onResult.onResult("");
+        }
+    }
+
     // ================= Kirim / baca ke panel MANA PUN =================
 
     /** Kirim teks ke panel [index]. Hasil: "ok" | "ok-enter" |
-     *  "no-input" | "error:<pesan>" | "no-webview" | "timeout". */
-    private void sendToPanel(int index, String text,
-            ResultCallback onResult) {
+     *  "no-input" | "error:<pesan>" | "no-webview" | "timeout" |
+     *  "not-ready" (v3.8 — panel tidak bisa dihidupkan otomatis).
+     *  v3.8: panel lain DIPANASKAN dulu (ensurePanelReady) sebelum
+     *  perintah kirim dikirim — pengguna TIDAK PERNAH lagi disuruh
+     *  buka tab panel itu manual. Selama pemanasan, kartu panel
+     *  berstatus "Menyiapkan…". */
+    private void sendToPanel(final int index, final String text,
+            final ResultCallback onResult) {
         if (index == panelIndex) {
             sendToOwnPanel(text, onResult);
             return;
         }
-        sendCommand(index, CMD_SEND, text,
-                DiskusiLogic.CMD_TIMEOUT_SEND_MS, onResult);
+        final PanelResult r = resultFor(index);
+        r.status = DiskusiLogic.STATUS_PREPARING;
+        rebuildResultsStrip();
+        ensurePanelReady(index, new ReadyCallback() {
+            @Override
+            public void onReady(boolean ready) {
+                if (!ready) {
+                    onResult.onResult("not-ready");
+                    return;
+                }
+                // Panel sempat dibangunkan (activity-nya ke depan) —
+                // kembalikan ruangan ini ke depan sebelum mengirim.
+                bringSelfToFront();
+                PanelResult pr = resultFor(index);
+                pr.status = DiskusiLogic.STATUS_SENDING;
+                rebuildResultsStrip();
+                sendCommand(index, CMD_SEND, text,
+                        DiskusiLogic.CMD_TIMEOUT_SEND_MS, onResult);
+            }
+        });
+    }
+
+    /** v3.8: pastikan panel [index] hidup + siap dikirimi SEBELUM
+     *  kirim. Panel sendiri = langsung siap. Panel lain: ping dulu
+     *  (proses hidup?) -> cek siap (kotak input terlihat?) -> bila
+     *  ping tidak berbalas, bangunkan activity-nya lalu poll ping
+     *  sampai "pong" + cek siap. Gagal hanya sesudah batas total
+     *  WARMUP_TOTAL_MS lewat. */
+    private void ensurePanelReady(final int index,
+            final ReadyCallback cb) {
+        if (index == panelIndex) {
+            cb.onReady(true);
+            return;
+        }
+        final long deadline = System.currentTimeMillis()
+                + DiskusiLogic.WARMUP_TOTAL_MS;
+        sendCommand(index, CMD_PING, null,
+                DiskusiLogic.WARMUP_PING_TIMEOUT_MS,
+                new ResultCallback() {
+                    @Override
+                    public void onResult(String result) {
+                        if ("pong".equals(result)) {
+                            checkPanelReady(index, deadline, cb);
+                        } else {
+                            wakePanel(index, deadline, cb);
+                        }
+                    }
+                });
+    }
+
+    /** v3.8: cek "siap" (kotak input terlihat) sampai deadline —
+     *  ulangi tiap WARMUP_POLL_MS bila belum siap. */
+    private void checkPanelReady(final int index, final long deadline,
+            final ReadyCallback cb) {
+        sendCommand(index, CMD_READY, null,
+                DiskusiLogic.CMD_TIMEOUT_READY_MS,
+                new ResultCallback() {
+                    @Override
+                    public void onResult(String result) {
+                        if ("ready".equals(result)) {
+                            cb.onReady(true);
+                            return;
+                        }
+                        if (System.currentTimeMillis() >= deadline) {
+                            cb.onReady(false);
+                            return;
+                        }
+                        warmupHandler.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                checkPanelReady(index, deadline, cb);
+                            }
+                        }, DiskusiLogic.WARMUP_POLL_MS);
+                    }
+                });
+    }
+
+    /** v3.8: bangunkan panel yang prosesnya mati — bawa activity-nya
+     *  ke depan (startActivity), lalu poll ping sampai "pong" atau
+     *  deadline. CATATAN JUJUR: membangunkan panel MEMANG membawa
+     *  activity-nya ke depan sebentar (Android tidak bisa membuka
+     *  Activity di latar); sesudah siap, ruangan asal dibawa kembali
+     *  ke depan (bringSelfToFront di sendToPanel). Bila proses panel
+     *  sudah hidup, ping langsung berbalas dan TIDAK ADA kedipan
+     *  sama sekali. */
+    private void wakePanel(final int index, final long deadline,
+            final ReadyCallback cb) {
+        try {
+            Intent it = new Intent(this, activityClassFor(index));
+            it.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                    | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+            startActivity(it);
+        } catch (Exception e) {
+            cb.onReady(false);
+            return;
+        }
+        pollPingUntilReady(index, deadline, cb);
+    }
+
+    /** v3.8: poll ping sampai "pong" (proses hidup) lalu cek siap;
+     *  bila deadline lewat -> gagal. */
+    private void pollPingUntilReady(final int index,
+            final long deadline, final ReadyCallback cb) {
+        sendCommand(index, CMD_PING, null,
+                DiskusiLogic.WARMUP_PING_TIMEOUT_MS,
+                new ResultCallback() {
+                    @Override
+                    public void onResult(String result) {
+                        if ("pong".equals(result)) {
+                            checkPanelReady(index, deadline, cb);
+                            return;
+                        }
+                        if (System.currentTimeMillis() >= deadline) {
+                            cb.onReady(false);
+                            return;
+                        }
+                        warmupHandler.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                pollPingUntilReady(index, deadline, cb);
+                            }
+                        }, DiskusiLogic.WARMUP_POLL_MS);
+                    }
+                });
+    }
+
+    /** v3.8: bawa instance ruangan INI kembali ke depan (sesudah
+     *  panel lain dibangunkan). */
+    private void bringSelfToFront() {
+        try {
+            Intent it = new Intent(this, activityClassFor(panelIndex));
+            it.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                    | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+            startActivity(it);
+        } catch (Exception ignored) {
+        }
     }
 
     /** Baca pesan asisten terakhir dari panel [index]. null = panel
@@ -1193,38 +1507,13 @@ public class DiskusiActivity extends Activity {
                 });
     }
 
-    /** Pesan jujur per hasil kirim — jangan diam kalau gagal. */
-    private String describeSendResult(String panelName, String result) {
-        if ("ok".equals(result) || "ok-enter".equals(result)) {
-            return panelName + ": terkirim.";
-        }
-        if ("no-input".equals(result)) {
-            return panelName + ": kotak chat tidak ketemu — mungkin belum "
-                    + "login. Buka tab " + panelName + " dan login dulu.";
-        }
-        if ("no-send".equals(result)) {
-            return panelName + ": teks terisi tapi tombol kirim tidak "
-                    + "ketemu — tekan Enter / tombol kirim manual di tab "
-                    + panelName + ".";
-        }
-        if ("timeout".equals(result)) {
-            return panelName + ": tidak merespons — mungkin proses panel "
-                    + "dimatikan sistem. Buka tab " + panelName
-                    + " dulu, lalu coba lagi.";
-        }
-        if (result != null && result.startsWith("error:")) {
-            return panelName + ": gagal ("
-                    + result.substring("error:".length()) + ").";
-        }
-        return panelName + ": hasil tidak dikenal (" + result + ").";
-    }
-
     private int statusColor(int status) {
         switch (status) {
             case DiskusiLogic.STATUS_DONE: return GREEN;
             case DiskusiLogic.STATUS_FAILED: return RED;
             case DiskusiLogic.STATUS_ANSWERING:
-            case DiskusiLogic.STATUS_SENDING: return AMBER;
+            case DiskusiLogic.STATUS_SENDING:
+            case DiskusiLogic.STATUS_PREPARING: return AMBER;
             default: return MUTED;
         }
     }
@@ -1240,8 +1529,8 @@ public class DiskusiActivity extends Activity {
     }
 
     private void rebuildResultsStrip() {
-        if (resultsRow == null) return;
-        resultsRow.removeAllViews();
+        if (resultsColumn == null) return;
+        resultsColumn.removeAllViews();
         for (int i = 0; i < profileCount; i++) {
             final int index = i;
             PanelResult r = resultFor(i);
@@ -1252,10 +1541,13 @@ public class DiskusiActivity extends Activity {
             bg.setStroke(dp(1), BORDER);
             bg.setCornerRadius(dp(8));
             card.setBackground(bg);
-            card.setPadding(dp(10), dp(8), dp(10), dp(8));
+            card.setPadding(dp(12), dp(8), dp(12), dp(8));
+            // v3.8: kartu LEBAR PENUH (bukan 132dp) — nama + status +
+            // alasan gagal terbaca penuh di 390px.
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    dp(132), ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.setMargins(0, 0, dp(8), 0);
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(0, 0, 0, dp(6));
             card.setLayoutParams(lp);
             card.setOnClickListener(new View.OnClickListener() {
                 @Override
@@ -1274,7 +1566,7 @@ public class DiskusiActivity extends Activity {
             TextView name = new TextView(this);
             name.setText(displayName(i));
             name.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            name.setTextSize(11);
+            name.setTextSize(12);
             name.setTextColor(TEXT);
             name.setSingleLine(true);
             name.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -1291,9 +1583,11 @@ public class DiskusiActivity extends Activity {
             TextView prev = new TextView(this);
             prev.setText(r.preview.isEmpty() ? "—" : r.preview);
             prev.setTypeface(Typeface.MONOSPACE);
-            prev.setTextSize(10);
+            prev.setTextSize(11);
             prev.setTextColor(MUTED);
-            prev.setMaxLines(2);
+            // v3.8: cuplikan/alasan gagal membungkus sampai 4 baris,
+            // BUKAN terpotong 2 baris di kartu sempit.
+            prev.setMaxLines(4);
             prev.setEllipsize(android.text.TextUtils.TruncateAt.END);
             card.addView(prev);
 
@@ -1322,7 +1616,34 @@ public class DiskusiActivity extends Activity {
                 });
                 card.addView(retry);
             }
-            resultsRow.addView(card);
+            resultsColumn.addView(card);
+        }
+        // v3.8: batasi tinggi strip hasil 220dp (bisa digeser bila
+        // isinya lebih) supaya WebView tetap kebagian ruang; bila
+        // isinya lebih pendek, strip mengecil mengikuti isi.
+        if (resultsScroll != null) {
+            resultsScroll.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (resultsScroll == null || resultsColumn == null) {
+                        return;
+                    }
+                    int w = resultsScroll.getWidth();
+                    if (w <= 0) return;
+                    resultsColumn.measure(
+                            View.MeasureSpec.makeMeasureSpec(w,
+                                    View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(0,
+                                    View.MeasureSpec.UNSPECIFIED));
+                    int h = resultsColumn.getMeasuredHeight();
+                    int max = dp(220);
+                    ViewGroup.LayoutParams lp =
+                            resultsScroll.getLayoutParams();
+                    lp.height = h > max ? max
+                            : ViewGroup.LayoutParams.WRAP_CONTENT;
+                    resultsScroll.setLayoutParams(lp);
+                }
+            });
         }
     }
 
@@ -1336,7 +1657,7 @@ public class DiskusiActivity extends Activity {
                     Toast.LENGTH_SHORT).show();
             return;
         }
-        AlertDialog d = new AlertDialog.Builder(this)
+        AlertDialog d = DialogTheme.builder(this, isDarkTheme())
                 .setTitle("Sematkan kesimpulan?")
                 .setMessage("Jawaban " + displayName(index)
                         + " akan disematkan sebagai kesimpulan dan "
@@ -1355,7 +1676,7 @@ public class DiskusiActivity extends Activity {
                         })
                 .setNegativeButton("Batal", null)
                 .show();
-        themeDialog(d);
+        DialogTheme.theme(d, BG, TEXT, GREEN, AMBER);
     }
 
     // ================= Kirim ke semua (PARALEL) =================
@@ -1368,29 +1689,89 @@ public class DiskusiActivity extends Activity {
         }
         String rawText = inputText.getText().toString().trim();
         if (rawText.isEmpty()) {
-            Toast.makeText(this, "Tulis dulu pesannya di bawah.",
-                    Toast.LENGTH_SHORT).show();
+            // v3.8: kolom diskusi kosong — mungkin pengguna mengetik
+            // di KOTAK CHAT panel (bukti video HP Wily 7 Des 2026:
+            // ketik di panel lalu ditegur toast "Tulis dulu pesannya
+            // di bawah."). Jangan menegur: cek draf di kotak chat
+            // panel ini — bila ada, PINDAH ke kolom diskusi supaya
+            // pengguna tinggal tekan KIRIM lagi; bila tidak ada,
+            // arahkan dengan jelas ke kolom bawah.
+            readOwnComposerDraft(new ResultCallback() {
+                @Override
+                public void onResult(String draft) {
+                    if (draft != null && !draft.trim().isEmpty()) {
+                        inputText.setText(draft.trim());
+                        inputText.setSelection(
+                                inputText.getText().length());
+                        Toast.makeText(DiskusiActivity.this,
+                                "Pesan dari kotak chat panel dipindah ke "
+                                        + "kolom diskusi — tekan KIRIM lagi.",
+                                Toast.LENGTH_LONG).show();
+                    } else {
+                        Toast.makeText(DiskusiActivity.this,
+                                "Tulis dulu pesannya di kolom bawah "
+                                        + "(bukan di kotak chat panel).",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
             return;
         }
+        dispatchSend(rawText);
+    }
+
+    /** Kirim [rawText] ke panel target (sesudah validasi). */
+    private void dispatchSend(String rawText) {
         String[] names = allPanelNames();
         int[] mentions = DiskusiLogic.parseMentions(rawText, names);
-        final ArrayList<Integer> targets = new ArrayList<Integer>();
+        final ArrayList<Integer> requested = new ArrayList<Integer>();
         if (mentions.length == 0) {
-            for (int i = 0; i < profileCount; i++) targets.add(i);
+            for (int i = 0; i < profileCount; i++) requested.add(i);
         } else {
             for (int i = 0; i < mentions.length; i++) {
                 if (mentions[i] < profileCount
-                        && !targets.contains(mentions[i])) {
-                    targets.add(mentions[i]);
+                        && !requested.contains(mentions[i])) {
+                    requested.add(mentions[i]);
                 }
             }
         }
-        if (targets.isEmpty()) {
+        if (requested.isEmpty()) {
             Toast.makeText(this,
                     "Panel yang di-@ tidak ada. Pakai @semua atau nama panel.",
                     Toast.LENGTH_LONG).show();
             return;
         }
+        // v3.8: panel yang BELUM LOGIN tidak dikirimi diam-diam —
+        // saring ke yang login saja + beri tahu yang dilewati.
+        boolean[] loggedIn = new boolean[profileCount];
+        for (int i = 0; i < profileCount; i++) {
+            loggedIn[i] = isPanelLoggedIn(i);
+        }
+        int[] reqArr = new int[requested.size()];
+        for (int i = 0; i < reqArr.length; i++) reqArr[i] = requested.get(i);
+        int[] filtered = DiskusiLogic.loggedInTargets(reqArr, loggedIn);
+        StringBuilder skipped = new StringBuilder();
+        for (int i = 0; i < reqArr.length; i++) {
+            if (reqArr[i] < 0 || reqArr[i] >= profileCount) continue;
+            if (!loggedIn[reqArr[i]]) {
+                if (skipped.length() > 0) skipped.append(", ");
+                skipped.append(displayName(reqArr[i]));
+            }
+        }
+        if (filtered.length == 0) {
+            Toast.makeText(this,
+                    "Semua panel yang dipilih belum login — buka tab "
+                            + "panel dan login dulu.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (skipped.length() > 0) {
+            Toast.makeText(this,
+                    "Dilewati (belum login): " + skipped.toString(),
+                    Toast.LENGTH_LONG).show();
+        }
+        final ArrayList<Integer> targets = new ArrayList<Integer>();
+        for (int i = 0; i < filtered.length; i++) targets.add(filtered[i]);
         String cleanText = DiskusiLogic.stripMentions(rawText, names);
         if (cleanText.isEmpty()) {
             Toast.makeText(this,
@@ -1423,16 +1804,23 @@ public class DiskusiActivity extends Activity {
                     } else {
                         stopAnswerPoll(index);
                         pr.status = DiskusiLogic.STATUS_FAILED;
-                        pr.failReason = describeSendResult(
+                        pr.failReason = DiskusiLogic.describeSendResult(
                                 displayName(index), result);
                         pr.preview = pr.failReason;
                         rebuildResultsStrip();
-                        Toast.makeText(DiskusiActivity.this,
-                                pr.failReason, Toast.LENGTH_LONG).show();
+                        // v3.8: TIDAK ADA lagi toast gagal per panel
+                        // di sini — toast LONG berulang menutupi
+                        // komposer (bukti video). Alasan gagal sudah
+                        // tampil di kartu panel + tombol COBA LAGI.
                     }
                 }
             });
         }
+        // v3.8: komposer DIKOSONGKAN sesudah pesan terkirim ke semua
+        // panel (bukti video: teks "hai" tetap tertinggal sesudah
+        // KIRIM). Pesan tersimpan per panel (lastSentText) untuk
+        // COBA LAGI — tidak hilang.
+        inputText.setText("");
     }
 
     /** Kirim ulang ke satu panel yang gagal (tombol COBA LAGI). */
@@ -1458,7 +1846,7 @@ public class DiskusiActivity extends Activity {
                 } else {
                     stopAnswerPoll(index);
                     pr.status = DiskusiLogic.STATUS_FAILED;
-                    pr.failReason = describeSendResult(
+                    pr.failReason = DiskusiLogic.describeSendResult(
                             displayName(index), result);
                     pr.preview = pr.failReason;
                     rebuildResultsStrip();
@@ -1530,6 +1918,33 @@ public class DiskusiActivity extends Activity {
             public void onResult(String text) {
                 if (!poll.active) return;
                 if (text == null) {
+                    // v3.8: panel tidak merespons di tengah poll —
+                    // mungkin prosesnya dimatikan sistem. Coba
+                    // PEMANASAN sekali (bukan gagal diam-diam):
+                    // bila panel hidup lagi, lanjut poll di tick
+                    // berikut (jawaban masih ada di riwayat chat).
+                    if (!poll.warmupTried) {
+                        poll.warmupTried = true;
+                        ensurePanelReady(index, new ReadyCallback() {
+                            @Override
+                            public void onReady(boolean ready) {
+                                if (!poll.active) return;
+                                if (ready) {
+                                    schedulePollTick(index, poll);
+                                } else {
+                                    stopAnswerPoll(index);
+                                    PanelResult r = resultFor(index);
+                                    r.status = DiskusiLogic.STATUS_FAILED;
+                                    r.failReason = displayName(index)
+                                            + ": panel tidak merespons "
+                                            + "dan tidak bisa dihidupkan.";
+                                    r.preview = r.failReason;
+                                    rebuildResultsStrip();
+                                }
+                            }
+                        });
+                        return;
+                    }
                     stopAnswerPoll(index);
                     PanelResult r = resultFor(index);
                     r.status = DiskusiLogic.STATUS_FAILED;
@@ -1585,15 +2000,29 @@ public class DiskusiActivity extends Activity {
                     Toast.LENGTH_SHORT).show();
             return;
         }
-        final String[] names = allPanelNames();
-        final int[] source = {0};
-        AlertDialog d = new AlertDialog.Builder(this)
+        // v3.8: HANYA panel yang LOGIN yang bisa jadi sumber koreksi
+        // (jawabannya harus bisa dibaca) — panel belum login tidak
+        // ditampilkan di daftar pilihan.
+        final ArrayList<Integer> logged = loggedInIndices();
+        if (logged.size() < 2) {
+            Toast.makeText(this,
+                    "Butuh minimal 2 panel yang login untuk minta "
+                            + "dikoreksi.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        String[] names = new String[logged.size()];
+        for (int i = 0; i < names.length; i++) {
+            names[i] = displayName(logged.get(i));
+        }
+        final int[] source = {logged.get(0)};
+        AlertDialog d = DialogTheme.builder(this, isDarkTheme())
                 .setTitle("Minta dikoreksi — jawaban siapa?")
                 .setSingleChoiceItems(names, 0,
                         new DialogInterface.OnClickListener() {
                             @Override
                             public void onClick(DialogInterface dlg, int w) {
-                                source[0] = w;
+                                source[0] = logged.get(w);
                             }
                         })
                 .setPositiveButton("Pilih yang mengoreksi",
@@ -1605,14 +2034,16 @@ public class DiskusiActivity extends Activity {
                         })
                 .setNegativeButton("Batal", null)
                 .show();
-        themeDialog(d);
+        DialogTheme.theme(d, BG, TEXT, GREEN, AMBER);
     }
 
     private void showCorrectionTargetDialog(final int source) {
+        // v3.8: HANYA panel yang LOGIN (selain sumber) yang bisa
+        // mengoreksi.
         ArrayList<String> others = new ArrayList<String>();
         final ArrayList<Integer> otherIdx = new ArrayList<Integer>();
         for (int i = 0; i < profileCount; i++) {
-            if (i != source) {
+            if (i != source && isPanelLoggedIn(i)) {
                 others.add(displayName(i));
                 otherIdx.add(i);
             }
@@ -1625,7 +2056,7 @@ public class DiskusiActivity extends Activity {
         }
         final String[] names = others.toArray(new String[0]);
         final int[] target = {otherIdx.get(0)};
-        AlertDialog d = new AlertDialog.Builder(this)
+        AlertDialog d = DialogTheme.builder(this, isDarkTheme())
                 .setTitle("Dikoreksi oleh siapa?")
                 .setSingleChoiceItems(names, 0,
                         new DialogInterface.OnClickListener() {
@@ -1643,14 +2074,57 @@ public class DiskusiActivity extends Activity {
                         })
                 .setNegativeButton("Batal", null)
                 .show();
-        themeDialog(d);
+        DialogTheme.theme(d, BG, TEXT, GREEN, AMBER);
     }
 
     private void runCorrection(final int source, final int target) {
+        if (!isPanelLoggedIn(source)) {
+            Toast.makeText(DiskusiActivity.this,
+                    "Panel " + displayName(source) + " belum login — "
+                            + "buka tab " + displayName(source)
+                            + " dan login dulu.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        // v3.8: panaskan panel sumber dulu (prosesnya mungkin mati),
+        // lalu baca jawabannya — dengan ulangan bila belum ada.
+        ensurePanelReady(source, new ReadyCallback() {
+            @Override
+            public void onReady(boolean ready) {
+                if (!ready) {
+                    Toast.makeText(DiskusiActivity.this,
+                            "Tidak bisa membaca jawaban "
+                                    + displayName(source)
+                                    + " — panel tidak bisa dihidupkan. "
+                                    + "Buka tab " + displayName(source)
+                                    + " dulu, lalu coba lagi.",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                readCorrectionAnswer(source, target, 0);
+            }
+        });
+    }
+
+    /** v3.8: baca jawaban sumber untuk koreksi — bila kosong, ulangi
+     *  sampai 2x (4 detik sekali) sebelum gagal: AI mungkin masih
+     *  menjawab, atau panel baru saja dihidupkan. */
+    private void readCorrectionAnswer(final int source,
+            final int target, final int attempt) {
         readLastFromPanel(source, new ResultCallback() {
             @Override
             public void onResult(String answer) {
                 if (answer == null || answer.trim().isEmpty()) {
+                    if (attempt < 2) {
+                        uiHandler.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                readCorrectionAnswer(source, target,
+                                        attempt + 1);
+                            }
+                        }, DiskusiLogic.POLL_MS);
+                        return;
+                    }
                     Toast.makeText(DiskusiActivity.this,
                             "Tidak bisa membaca jawaban "
                                     + displayName(source)
@@ -1686,15 +2160,15 @@ public class DiskusiActivity extends Activity {
                             switchToPanel(target);
                         } else {
                             pr.status = DiskusiLogic.STATUS_FAILED;
-                            pr.failReason = describeSendResult(
+                            pr.failReason = DiskusiLogic.describeSendResult(
                                     displayName(target), result);
                             pr.preview = pr.failReason;
                             rebuildResultsStrip();
                         }
                         Toast.makeText(DiskusiActivity.this,
-                                describeSendResult(
+                                DiskusiLogic.describeSendResult(
                                         displayName(target), result),
-                                Toast.LENGTH_LONG).show();
+                                Toast.LENGTH_SHORT).show();
                     }
                 });
             }
@@ -1753,27 +2227,42 @@ public class DiskusiActivity extends Activity {
         orderLabel.setTextColor(TEXT);
         orderLabel.setPadding(0, dp(12), 0, dp(6));
         root.addView(orderLabel);
+        // v3.8: chip urutan BISA DIGESER (nama lengkap, bukan
+        // terpotong sama rata) + panel BELUM LOGIN dinonaktifkan
+        // (tidak bisa masuk urutan — tidak akan bisa menjawab).
+        HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout chipRow = new LinearLayout(this);
         chipRow.setOrientation(LinearLayout.HORIZONTAL);
         for (int i = 0; i < profileCount; i++) {
             final int index = i;
+            final boolean logged = isPanelLoggedIn(i);
             Button chip = new Button(this);
-            chip.setText(displayName(i));
+            chip.setText(logged ? displayName(i) : chipLabel(i));
             chip.setTextSize(11);
             chip.setBackground(outlineBtnBg(BORDER));
             chip.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
             chip.setAllCaps(false);
-            chip.setTextColor(TEXT);
+            chip.setTextColor(logged ? TEXT : MUTED);
             chip.setMinHeight(0);
             chip.setMinimumHeight(0);
+            chip.setMinWidth(dp(72));
+            chip.setMaxWidth(dp(170));
+            chip.setSingleLine(false);
+            chip.setMaxLines(2);
+            chip.setGravity(Gravity.CENTER);
+            chip.setEnabled(logged);
+            chip.setAlpha(logged ? 1f : 0.55f);
             chip.setPadding(dp(8), dp(10), dp(8), dp(10));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.setMargins(dp(2), 0, dp(2), 0);
             chip.setLayoutParams(lp);
             chip.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
+                    if (!logged) return;
                     if (order.size()
                             >= DiskusiLogic.MAX_ORDER_SIZE) {
                         Toast.makeText(DiskusiActivity.this,
@@ -1794,7 +2283,8 @@ public class DiskusiActivity extends Activity {
             });
             chipRow.addView(chip);
         }
-        root.addView(chipRow);
+        chipScroll.addView(chipRow);
+        root.addView(chipScroll);
         Button clearBtn = new Button(this);
         clearBtn.setText("Hapus urutan");
         clearBtn.setTextSize(12);
@@ -1876,7 +2366,7 @@ public class DiskusiActivity extends Activity {
         totalHint.setPadding(0, dp(10), 0, 0);
         root.addView(totalHint);
 
-        AlertDialog d = new AlertDialog.Builder(this)
+        AlertDialog d = DialogTheme.builder(this, isDarkTheme())
                 .setTitle("Mode estafet")
                 .setView(root)
                 .setPositiveButton("Mulai estafet",
@@ -1901,7 +2391,7 @@ public class DiskusiActivity extends Activity {
                         })
                 .setNegativeButton("Batal", null)
                 .show();
-        themeDialog(d);
+        DialogTheme.theme(d, BG, TEXT, GREEN, AMBER);
     }
 
     private void startRelay(int[] order, int rounds, String opening) {
@@ -1923,6 +2413,10 @@ public class DiskusiActivity extends Activity {
         sb.append(", ").append(rounds).append(" ronde (")
                 .append(relayTotalTurns).append(" giliran).");
         Toast.makeText(this, sb.toString(), Toast.LENGTH_LONG).show();
+        // v3.8: komposer dikosongkan sesudah estafet dimulai (sama
+        // seperti kirim paralel — pesan pembuka sudah dipakai).
+        inputText.setText("");
+        relayWarmupTried = false;
         runTurn(opening);
     }
 
@@ -1954,36 +2448,74 @@ public class DiskusiActivity extends Activity {
                 if (!"ok".equals(result) && !"ok-enter".equals(result)) {
                     finishRelay("Estafet BERHENTI di giliran "
                             + (relayTurnIndex + 1) + " (" + targetName
-                            + "): " + describeSendResult(targetName, result));
+                            + "): " + DiskusiLogic.describeSendResult(targetName, result));
                     return;
                 }
                 PanelResult pr = resultFor(targetIndex);
                 pr.status = DiskusiLogic.STATUS_ANSWERING;
                 rebuildResultsStrip();
                 // Baseline = jawaban terakhir SEBELUM giliran ini.
-                readLastFromPanel(targetIndex, new ResultCallback() {
-                    @Override
-                    public void onResult(String baseline) {
-                        if (relayState != RELAY_RUNNING) return;
-                        if (baseline == null) {
-                            finishRelay("Estafet BERHENTI di giliran "
-                                    + (relayTurnIndex + 1) + " ("
-                                    + targetName + "): panel tidak "
-                                    + "merespons — mungkin prosesnya "
-                                    + "dimatikan sistem. Buka tab "
-                                    + targetName
-                                    + " lalu ulangi estafet.");
-                            return;
-                        }
-                        relayBaseline = baseline;
-                        relayBaselineSet = true;
-                        relayLastSnapshot = baseline;
-                        relayStableCount = 0;
-                        relayPollCount = 0;
-                        relayTurnStartMs = System.currentTimeMillis();
-                        scheduleRelayPoll(targetIndex);
+                readRelayBaseline(targetIndex, targetName);
+            }
+        });
+    }
+
+    /** v3.8: baca baseline giliran estafet — bila panel tidak
+     *  merespons, coba PEMANASAN sekali sebelum menghentikan
+     *  estafet (panel mungkin dimatikan sistem di tengah jalan). */
+    private void readRelayBaseline(final int targetIndex,
+            final String targetName) {
+        readLastFromPanel(targetIndex, new ResultCallback() {
+            @Override
+            public void onResult(String baseline) {
+                if (relayState != RELAY_RUNNING) return;
+                if (baseline == null) {
+                    if (!relayWarmupTried) {
+                        relayWarmupTried = true;
+                        ensurePanelReady(targetIndex,
+                                new ReadyCallback() {
+                                    @Override
+                                    public void onReady(boolean ready) {
+                                        if (relayState != RELAY_RUNNING) {
+                                            return;
+                                        }
+                                        if (ready) {
+                                            readRelayBaseline(targetIndex,
+                                                    targetName);
+                                        } else {
+                                            finishRelay("Estafet BERHENTI di "
+                                                    + "giliran "
+                                                    + (relayTurnIndex + 1)
+                                                    + " (" + targetName
+                                                    + "): panel tidak "
+                                                    + "merespons dan tidak "
+                                                    + "bisa dihidupkan. "
+                                                    + "Buka tab "
+                                                    + targetName
+                                                    + " lalu ulangi "
+                                                    + "estafet.");
+                                        }
+                                    }
+                                });
+                        return;
                     }
-                });
+                    finishRelay("Estafet BERHENTI di giliran "
+                            + (relayTurnIndex + 1) + " ("
+                            + targetName + "): panel tidak "
+                            + "merespons — mungkin prosesnya "
+                            + "dimatikan sistem. Buka tab "
+                            + targetName
+                            + " lalu ulangi estafet.");
+                    return;
+                }
+                relayBaseline = baseline;
+                relayBaselineSet = true;
+                relayLastSnapshot = baseline;
+                relayStableCount = 0;
+                relayPollCount = 0;
+                relayTurnStartMs = System.currentTimeMillis();
+                relayWarmupTried = false;
+                scheduleRelayPoll(targetIndex);
             }
         });
     }
@@ -2018,6 +2550,33 @@ public class DiskusiActivity extends Activity {
             public void onResult(String text) {
                 if (relayState != RELAY_RUNNING) return;
                 if (text == null) {
+                    // v3.8: panel hilang di tengah giliran — coba
+                    // PEMANASAN sekali sebelum menghentikan estafet.
+                    if (!relayWarmupTried) {
+                        relayWarmupTried = true;
+                        ensurePanelReady(targetIndex,
+                                new ReadyCallback() {
+                                    @Override
+                                    public void onReady(boolean ready) {
+                                        if (relayState != RELAY_RUNNING) {
+                                            return;
+                                        }
+                                        if (ready) {
+                                            relayHandler.postDelayed(self,
+                                                    DiskusiLogic.POLL_MS);
+                                        } else {
+                                            finishRelay("Estafet BERHENTI di "
+                                                    + "giliran "
+                                                    + (relayTurnIndex + 1)
+                                                    + " (" + targetName
+                                                    + "): panel tidak "
+                                                    + "merespons dan tidak "
+                                                    + "bisa dihidupkan.");
+                                        }
+                                    }
+                                });
+                        return;
+                    }
                     finishRelay("Estafet BERHENTI di giliran "
                             + (relayTurnIndex + 1) + " (" + targetName
                             + "): panel tidak merespons — mungkin "
@@ -2123,13 +2682,13 @@ public class DiskusiActivity extends Activity {
     /** Transkrip lengkap estafet — tampil di dialog, bisa disalin. */
     private void showTranscriptDialog(String status) {
         if (transcript.isEmpty()) {
-            AlertDialog d = new AlertDialog.Builder(this)
+            AlertDialog d = DialogTheme.builder(this, isDarkTheme())
                     .setTitle("Transkrip estafet")
                     .setMessage(status
                             + "\n\nBelum ada jawaban yang tercatat.")
                     .setPositiveButton("Tutup", null)
                     .show();
-            themeDialog(d);
+            DialogTheme.theme(d, BG, TEXT, GREEN, AMBER);
             return;
         }
         StringBuilder sb = new StringBuilder();
@@ -2148,7 +2707,7 @@ public class DiskusiActivity extends Activity {
         view.setTextColor(TEXT);
         view.setPadding(dp(16), dp(12), dp(16), dp(12));
         scroll.addView(view);
-        AlertDialog d = new AlertDialog.Builder(this)
+        AlertDialog d = DialogTheme.builder(this, isDarkTheme())
                 .setTitle("Transkrip estafet (" + transcript.size()
                         + " giliran)")
                 .setView(scroll)
@@ -2170,7 +2729,7 @@ public class DiskusiActivity extends Activity {
                         })
                 .setNegativeButton("Tutup", null)
                 .show();
-        themeDialog(d);
+        DialogTheme.theme(d, BG, TEXT, GREEN, AMBER);
     }
 
     // ================= Back =================
