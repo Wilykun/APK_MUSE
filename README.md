@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Muse_Multi-v3.10-4ADE80?style=for-the-badge&logo=android" alt="Muse Multi v3.10">
+  <img src="https://img.shields.io/badge/Muse_Multi-v3.11-4ADE80?style=for-the-badge&logo=android" alt="Muse Multi v3.11">
   <img src="https://img.shields.io/badge/Android-21%2B-3DDC84?style=for-the-badge&logo=android" alt="Android 21+">
   <img src="https://img.shields.io/badge/Target_SDK-28-2563EB?style=for-the-badge" alt="Target SDK 28">
   <a href="https://github.com/Wilykun/APK_MUSE/actions/workflows/build-apk.yml"><img src="https://github.com/Wilykun/APK_MUSE/actions/workflows/build-apk.yml/badge.svg" alt="Build APK"></a>
@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Wilykun/APK_MUSE/releases/download/v3.10/Muse-Multi-v3.10-release.apk"><img src="https://img.shields.io/badge/Download-APK_v3.10-4ADE80?style=for-the-badge&logo=android" alt="Download APK v3.10"></a>
+  <a href="https://github.com/Wilykun/APK_MUSE/releases/download/v3.11/Muse-Multi-v3.11-release.apk"><img src="https://img.shields.io/badge/Download-APK_v3.11-4ADE80?style=for-the-badge&logo=android" alt="Download APK v3.11"></a>
   <a href="https://github.com/Wilykun/APK_MUSE/releases/latest"><img src="https://img.shields.io/badge/Releases-Lihat_Terbaru-2563EB?style=for-the-badge&logo=github" alt="Lihat Release Terbaru"></a>
 </p>
 
@@ -32,11 +32,11 @@
 
 |  |  |
 |---|---|
-| **Versi terbaru** | v3.10 |
+| **Versi terbaru** | v3.11 |
 | **Ukuran** | ±12 MB |
 | **Android** | 21+ • Target SDK 28 |
 | **Paket** | `com.wily.musemulti` |
-| **SHA-256** | `81fa1dad6615a7a42343a33b3f7e75aa3aad74bcfae2a5a95ff67d58e6333a11` |
+| **SHA-256** | `010d976c38af02ee0b580e0ae0b1abd9c72a047361afb40229c4f6b4343816f2` |
 
 ## Fitur
 
@@ -72,7 +72,7 @@
 
 ## Cara install
 
-1. Download APK v3.10 di atas
+1. Download APK v3.11 di atas
 2. Izinkan "Install dari sumber tak dikenal" di HP
 3. Ketuk APK → Install
 4. Update ke versi baru: install langsung menimpa versi lama, **login tidak hilang** (jangan uninstall dulu)
@@ -130,6 +130,7 @@ Box **Token Gratis** di Statistik = total semua akun login; box **Total Token Ta
 
 | Versi | Tanggal | Yang baru |
 |---|---|---|
+| **v3.11** | 7 Des 2026 | Akar "AI tidak mau balas" ketemu: komposer muse.ai editor Lexical — ketik kini lewat IME commitText + Enter asli + verifikasi pesan pengguna muncul |
 | **v3.10** | 7 Des 2026 | Diskusi tidak lagi nyangkut 'Menjawab': konfirmasi kirim per panel + ulang kirim + gagal-cepat jawaban basi + timeout jalur panel sendiri + desain dibesarkan + chip 'Muse 4' jadi nama acak |
 | **v3.9** | 7 Des 2026 | Diskusi beneran: jawaban tampil di kartu + transkrip + jawaban mengalir antar panel (Review/Estafet/Ringkasan) + nama panel random unik |
 | **v3.8** | 7 Des 2026 | Diskusi diperbaiki: panel dipanaskan otomatis sebelum kirim + tema WebView ikut mode aplikasi + dialog pilihan terbaca + komposer kosong setelah kirim + kartu hasil tampil penuh + stempel sync token |
