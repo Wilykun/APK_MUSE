@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Muse_Multi-v3.4-4ADE80?style=for-the-badge&logo=android" alt="Muse Multi v3.4">
+  <img src="https://img.shields.io/badge/Muse_Multi-v3.5-4ADE80?style=for-the-badge&logo=android" alt="Muse Multi v3.5">
   <img src="https://img.shields.io/badge/Android-21%2B-3DDC84?style=for-the-badge&logo=android" alt="Android 21+">
   <img src="https://img.shields.io/badge/Target_SDK-28-2563EB?style=for-the-badge" alt="Target SDK 28">
   <a href="https://github.com/Wilykun/APK_MUSE/actions/workflows/build-apk.yml"><img src="https://github.com/Wilykun/APK_MUSE/actions/workflows/build-apk.yml/badge.svg" alt="Build APK"></a>
@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Wilykun/APK_MUSE/releases/download/v3.4/Muse-Multi-v3.4-release.apk"><img src="https://img.shields.io/badge/Download-APK_v3.4-4ADE80?style=for-the-badge&logo=android" alt="Download APK v3.4"></a>
+  <a href="https://github.com/Wilykun/APK_MUSE/releases/download/v3.5/Muse-Multi-v3.5-release.apk"><img src="https://img.shields.io/badge/Download-APK_v3.5-4ADE80?style=for-the-badge&logo=android" alt="Download APK v3.5"></a>
   <a href="https://github.com/Wilykun/APK_MUSE/releases/latest"><img src="https://img.shields.io/badge/Releases-Lihat_Terbaru-2563EB?style=for-the-badge&logo=github" alt="Lihat Release Terbaru"></a>
 </p>
 
@@ -24,17 +24,18 @@
   <img src="https://img.shields.io/badge/Multi_Akun-Tanpa_Batas-4ADE80?style=flat-square&logo=android" alt="Multi Akun Tanpa Batas">
   <img src="https://img.shields.io/badge/Statistik-Realtime-4ADE80?style=flat-square&logo=grafana" alt="Statistik Realtime">
   <img src="https://img.shields.io/badge/Proxy-Per_Akun-4ADE80?style=flat-square&logo=cloudflare" alt="Proxy Per Akun">
+  <img src="https://img.shields.io/badge/VPN-Gratis_USA-4ADE80?style=flat-square&logo=openvpn" alt="VPN Gratis USA">
 </p>
 
 ## Sekilas
 
 |  |  |
 |---|---|
-| **Versi terbaru** | v3.4 |
-| **Ukuran** | ±524 KB |
+| **Versi terbaru** | v3.5 |
+| **Ukuran** | ±12 MB |
 | **Android** | 21+ • Target SDK 28 |
 | **Paket** | `com.wily.musemulti` |
-| **SHA-256** | `1b1396d7ab666ea396bf213c7dab69e8ee18e9f0e0e81c5ad971eeed9d244a61` |
+| **SHA-256** | `fc4165908ac9f509a27af03e9a37022bb7bbbcfc784d0bd080f1b73c70235383` |
 
 ## Fitur
 
@@ -46,8 +47,9 @@
 | ![Telepon](https://img.shields.io/badge/Tombol_Telepon-4ADE80?style=flat-square&logo=zoom) | User-agent Chrome (tanpa penanda WebView) + izin mic proaktif — tombol call asli muse.ai muncul di chat |
 | ![Token](https://img.shields.io/badge/Token_Realtime-4ADE80?style=flat-square&logo=firebase) | Dibaca ulang habis balasan Muse selesai, langsung dari halaman Penggunaan + jalur JSON subscription |
 | ![Proxy](https://img.shields.io/badge/Proxy_Per_Akun-4ADE80?style=flat-square&logo=cloudflare) | Halaman Proxy baru (tombol globe di header): tambah/edit/hapus node — label, region (mis. USA), HTTP/SOCKS5, host, port, user/pass opsional; toggle global + penetapan per-profil; tes kecepatan per node; proxy hanya untuk WebView aplikasi, bukan system-wide |
+| ![VPN](https://img.shields.io/badge/VPN_Gratis_USA-4ADE80?style=flat-square&logo=openvpn) | Halaman VPN baru (tombol perisai di header): pilih negara termasuk USA, daftar server gratis dari VPNGate (proyek Univ. Tsukuba, server relawan), hubungkan/putuskan, failover otomatis bila server mati; engine OpenVPN asli; VPN system-wide (semua trafik HP) |
 | ![Statistik](https://img.shields.io/badge/STATISTIK_Baru-4ADE80?style=flat-square&logo=grafana) | Kartu dashboard modern: chip ikon bertint per box, sudut membulat, nilai lebih besar; data ikut berubah realtime |
-| ![Refresh](https://img.shields.io/badge/Token_+_Reset_Realtime-4ADE80?style=flat-square&logo=git) | Auto-refresh tiap 60 detik di halaman awal, per akun, tanpa buka browser |
+| ![Refresh](https://img.shields.io/badge/Token_+_Reset_Realtime-4ADE80?style=flat-square&logo=git) | Auto-refresh tiap 60 detik di halaman awal + sync latar ~15 menit (batas Android), per akun, tanpa buka browser; kartu profil menampilkan stempel "Terakhir diperbarui" |
 | ![Mic](https://img.shields.io/badge/Mikrofon-4ADE80?style=flat-square&logo=discord) | Penjelasan izin dulu saat dipakai, tombol Buka Pengaturan bila ditolak permanen |
 | ![File](https://img.shields.io/badge/Unggah_File-4ADE80?style=flat-square&logo=googledrive) | Menu `+` di chat (Kamera / Foto / Video / File) membuka pemilih file, ikon telepon meminta izin mic/kamera |
 | ![Loading](https://img.shields.io/badge/Loading_Mulus-4ADE80?style=flat-square&logo=cloudflare) | Cache dipertahankan saat buka/ganti akun, layar loading turun hanya setelah konten tampil |
@@ -63,7 +65,7 @@
 
 ## Cara install
 
-1. Download APK v3.4 di atas
+1. Download APK v3.5 di atas
 2. Izinkan "Install dari sumber tak dikenal" di HP
 3. Ketuk APK → Install
 4. Update ke versi baru: install langsung menimpa versi lama, **login tidak hilang** (jangan uninstall dulu)
@@ -101,7 +103,7 @@ Box **Token Gratis** di Statistik = total semua akun login; box **Total Token Ta
 - Penyimpanan WebView (localStorage/cache) dipakai bersama semua profil — yang dipisah per profil hanya cookie + halaman terakhir
 - Deteksi token &amp; avatar bersifat heuristik dari halaman yang dimuat; kalau indikatornya tidak ada di halaman, tampil `—`
 - Proxy diisi dari node/langganan milikmu sendiri — tidak ada daftar proxy gratis / server bawaan; kredensial proxy hanya tersimpan lokal di HP
-- VPN sistem belum tersedia di build ini (butuh NDK + tunnel native); halaman Proxy menampilkan keterangannya dengan jujur, tanpa toggle palsu
+- VPN gratis dari VPNGate (server relawan) — banyak mati/lemot, kecepatan tidak dijamin; daftar server selalu dari API live, tidak ada server bawaan; VPN system-wide (semua trafik HP), berbeda dari Proxy yang hanya untuk WebView aplikasi
 
 </details>
 
@@ -119,6 +121,7 @@ Box **Token Gratis** di Statistik = total semua akun login; box **Total Token Ta
 
 | Versi | Tanggal | Yang baru |
 |---|---|---|
+| **v3.5** | 7 Des 2026 | VPN gratis USA (VPNGate + pilih negara + failover) + token auto-sync latar belakang ~15 menit |
 | **v3.4** | 7 Des 2026 | Halaman Proxy baru (pool proxy + per-akun + tes kecepatan); VPN sistem belum tersedia di build ini |
 | **v3.3** | 6 Des 2026 | Fix tombol telepon / voice call di chat (user-agent Chrome + izin mic proaktif) |
 | **v3.2** | 6 Des 2026 | Token auto-detect realtime mengikuti chat, baca dari halaman Penggunaan + jalur JSON subscription |
