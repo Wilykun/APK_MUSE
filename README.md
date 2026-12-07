@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Muse_Multi-v3.6-4ADE80?style=for-the-badge&logo=android" alt="Muse Multi v3.6">
+  <img src="https://img.shields.io/badge/Muse_Multi-v3.7-4ADE80?style=for-the-badge&logo=android" alt="Muse Multi v3.7">
   <img src="https://img.shields.io/badge/Android-21%2B-3DDC84?style=for-the-badge&logo=android" alt="Android 21+">
   <img src="https://img.shields.io/badge/Target_SDK-28-2563EB?style=for-the-badge" alt="Target SDK 28">
   <a href="https://github.com/Wilykun/APK_MUSE/actions/workflows/build-apk.yml"><img src="https://github.com/Wilykun/APK_MUSE/actions/workflows/build-apk.yml/badge.svg" alt="Build APK"></a>
@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Wilykun/APK_MUSE/releases/download/v3.6/Muse-Multi-v3.6-release.apk"><img src="https://img.shields.io/badge/Download-APK_v3.6-4ADE80?style=for-the-badge&logo=android" alt="Download APK v3.6"></a>
+  <a href="https://github.com/Wilykun/APK_MUSE/releases/download/v3.7/Muse-Multi-v3.7-release.apk"><img src="https://img.shields.io/badge/Download-APK_v3.7-4ADE80?style=for-the-badge&logo=android" alt="Download APK v3.7"></a>
   <a href="https://github.com/Wilykun/APK_MUSE/releases/latest"><img src="https://img.shields.io/badge/Releases-Lihat_Terbaru-2563EB?style=for-the-badge&logo=github" alt="Lihat Release Terbaru"></a>
 </p>
 
@@ -25,17 +25,18 @@
   <img src="https://img.shields.io/badge/Statistik-Realtime-4ADE80?style=flat-square&logo=grafana" alt="Statistik Realtime">
   <img src="https://img.shields.io/badge/Proxy-Per_Akun-4ADE80?style=flat-square&logo=cloudflare" alt="Proxy Per Akun">
   <img src="https://img.shields.io/badge/VPN-Gratis_USA-4ADE80?style=flat-square&logo=openvpn" alt="VPN Gratis USA">
+  <img src="https://img.shields.io/badge/Diskusi-AI-4ADE80?style=flat-square&logo=threads" alt="Diskusi AI">
 </p>
 
 ## Sekilas
 
 |  |  |
 |---|---|
-| **Versi terbaru** | v3.6 |
+| **Versi terbaru** | v3.7 |
 | **Ukuran** | ±12 MB |
 | **Android** | 21+ • Target SDK 28 |
 | **Paket** | `com.wily.musemulti` |
-| **SHA-256** | `f7328d96748eb7971419275c3481afdeb9a3fe4799e5eec8dfcb7cf4d1850fe8` |
+| **SHA-256** | `068b32c3ee4d5edfc1c901902112f413cd37a84dd69dcb8d9cf998fd6e8b7fc6` |
 
 ## Fitur
 
@@ -43,6 +44,11 @@
 |---|---|
 | ![Profil](https://img.shields.io/badge/Profil_Tanpa_Batas-4ADE80?style=flat-square&logo=android) | Mulai dari 5 profil, tambah sebanyak yang kamu mau, nama profil bisa diedit, profil bisa dihapus |
 | ![Cookie](https://img.shields.io/badge/Cookie_Terpisah-4ADE80?style=flat-square&logo=android) | Cookie tiap profil tersimpan terpisah, lokal di HP — pindah akun tanpa logout-login ulang |
+| ![Isolasi](https://img.shields.io/badge/Isolasi_Proses-4ADE80?style=flat-square&logo=docker) | Tiap profil (maks 7) jalan di proses Android sendiri + folder data WebView sendiri — cookie, localStorage, cache tidak dipakai bersama; sesi tidak bisa bocor antar akun |
+| ![Diskusi](https://img.shields.io/badge/Ruangan_Diskusi-4ADE80?style=flat-square&logo=threads) | Ruangan Diskusi AI: kirim satu pesan ke sampai 5 panel Muse sekaligus (Parallel), Review (saling koreksi sampai kesimpulan), Relay/estafet (maks 3 ronde), @mentions, konteks bersama 8000 karakter + peran per panel, sematkan kesimpulan, ganti nama panel |
+| ![Kunci](https://img.shields.io/badge/Kunci_PIN-4ADE80?style=flat-square&logo=signal) | Kunci aplikasi PIN/biometrik, kunci ulang setelah 3 menit diam; lupa PIN = hapus data aplikasi |
+| ![Cadangkan](https://img.shields.io/badge/Cadangkan-4ADE80?style=flat-square&logo=googledrive) | Cadangkan/pulihkan metadata profil saja (tanpa cookie/sesi/token); pulihkan = tambah profil kosong, login ulang |
+| ![Shortcut](https://img.shields.io/badge/Shortcut-4ADE80?style=flat-square&logo=android) | Shortcut dinamis per profil (tekan lama ikon aplikasi) + buka tautan muse.ai dari aplikasi lain ke profil pilihan |
 | ![Login](https://img.shields.io/badge/Deteksi_Login-4ADE80?style=flat-square&logo=googlechrome) | Akurat, dari halaman muse.ai + cookie sesi, bukan tebak-tebakan |
 | ![Telepon](https://img.shields.io/badge/Tombol_Telepon-4ADE80?style=flat-square&logo=zoom) | User-agent Chrome (tanpa penanda WebView) + izin mic proaktif — tombol call asli muse.ai muncul di chat |
 | ![Token](https://img.shields.io/badge/Token_Realtime-4ADE80?style=flat-square&logo=firebase) | Dibaca ulang habis balasan Muse selesai, langsung dari halaman Penggunaan + jalur JSON subscription |
@@ -66,7 +72,7 @@
 
 ## Cara install
 
-1. Download APK v3.6 di atas
+1. Download APK v3.7 di atas
 2. Izinkan "Install dari sumber tak dikenal" di HP
 3. Ketuk APK → Install
 4. Update ke versi baru: install langsung menimpa versi lama, **login tidak hilang** (jangan uninstall dulu)
@@ -105,6 +111,8 @@ Box **Token Gratis** di Statistik = total semua akun login; box **Total Token Ta
 - Deteksi token &amp; avatar bersifat heuristik dari halaman yang dimuat; kalau indikatornya tidak ada di halaman, tampil `—`
 - Proxy diisi dari node/langganan milikmu sendiri — tidak ada daftar proxy gratis / server bawaan; kredensial proxy hanya tersimpan lokal di HP
 - VPN gratis dari VPNGate (server relawan) — banyak mati/lemot, kecepatan tidak dijamin; daftar server selalu dari API live, tidak ada server bawaan; VPN system-wide (semua trafik HP), berbeda dari Proxy yang hanya untuk WebView aplikasi
+- Isolasi proses maks 7 profil (profil ke-8+ jalan cara lama, badge BERSAMA); Android di bawah 9 tanpa isolasi sama sekali
+- Diskusi: "selesai menjawab" adalah heuristik (teks stabil + tidak ada tombol Stop), bukan sinyal resmi; mode estafet boros kuota
 
 </details>
 
@@ -122,6 +130,7 @@ Box **Token Gratis** di Statistik = total semua akun login; box **Total Token Ta
 
 | Versi | Tanggal | Yang baru |
 |---|---|---|
+| **v3.7** | 7 Des 2026 | Isolasi proses per profil + Ruangan Diskusi AI + kunci PIN + cadangan + shortcut + buka tautan |
 | **v3.6** | 7 Des 2026 | Fix VPN tidak konek (failover cepat + server mati dilewati) + halaman ikut tema + tutorial proxy gratis |
 | **v3.5** | 7 Des 2026 | VPN gratis USA (VPNGate + pilih negara + failover) + token auto-sync latar belakang ~15 menit |
 | **v3.4** | 7 Des 2026 | Halaman Proxy baru (pool proxy + per-akun + tes kecepatan); VPN sistem belum tersedia di build ini |
