@@ -270,9 +270,11 @@ public class ProxyActivity extends Activity {
         supportText.setPadding(0, dp(6), 0, 0);
         statusCard.addView(supportText);
         TextView vpnNote = new TextView(this);
-        vpnNote.setText("VPN sistem: belum tersedia di build ini (butuh tunnel "
-                + "native yang tidak ada di toolchain ini). Halaman ini hanya "
-                + "proxy WebView.");
+        vpnNote.setText("VPN GRATIS (VPNGate) sudah ada di v3.5: tombol perisai "
+                + "di halaman awal. VPN itu SYSTEM-WIDE (semua trafik HP); "
+                + "halaman ini hanya proxy WebView. Bila VPN aktif dan Proxy "
+                + "juga aktif, trafik WebView lewat proxy dulu lalu tunnel "
+                + "VPN (VPN lapis luar).");
         vpnNote.setTextSize(12);
         vpnNote.setTextColor(MUTED);
         vpnNote.setPadding(0, dp(6), 0, 0);

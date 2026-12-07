@@ -57,3 +57,28 @@ semua ada di 1.12.0.
   `ProxyStore.isSocksAuthUnsupported`).
 - VPN sistem (VpnService) TIDAK ADA di build ini: butuh NDK + tunnel
   native (mis. sing-box) — tidak ada NDK di `tools/`.
+
+## v3.5: binary OpenVPN prebuilt (ics-openvpn v0.7.69)
+
+Halaman VPN GRATIS memakai binary OpenVPN prebuilt dari release resmi
+ics-openvpn v0.7.69 (schwabe/ics-openvpn, GitHub Releases):
+
+- APK resmi: https://github.com/schwabe/ics-openvpn/releases/download/v0.7.69/ics-openvpn-0.7.69.apk
+- SHA-256 APK: `883b90c4640c94ed3fc1fb6e078341d85276fb66cecb277cb8cd4c3ba4426efb`
+- Yang dipakai (diekstrak dari APK, dikemas sebagai native lib APK):
+  `lib/arm64-v8a/libovpnexec.so` (SHA-256 `617735ab801356133c23a3ac4ad4b2a203b5a7aa402da8898cebc1b983335bff`,
+  launcher kecil yang memuat `libopenvpn.so`) + `lib/arm64-v8a/libopenvpn.so`
+  (SHA-256 `4c5ddcc23021293bcc868057ab946f311822fdabc0f8ed2138b9c835331e6ccb`,
+  binary OpenVPN, OpenSSL static — tidak butuh .so lain) + pasangan
+  `lib/armeabi-v7a/` (`libopenvpn.so` SHA-256
+  `62f35bc0a62dc04e97c6656dfe7f321a0ed17aee2ab254f0fc5f9226ee65e93f`,
+  `libovpnexec.so` SHA-256
+  `5321435e6ee0cc18f9d7b3d5096c9ecdfdd0d0a5b129d0eb31f7a03217f3197`).
+- Binary TIDAK disimpan di repo git (push-files menolak binary):
+  `build-manual.sh` memakai `native-libs/` lokal (bukan bagian repo),
+  `github-push/build-ci.sh` mengunduh APK resmi saat build + cek SHA-256
+  (berhenti bila tidak cocok).
+- TIDAK ADA compile native (tidak ada NDK di toolchain ini) — binary
+  prebuilt dipakai apa adanya, dijalankan `<binary> --config stdin`
+  dari `MuseVpnService` (lihat komentar kelas itu untuk protokol
+  management interface).

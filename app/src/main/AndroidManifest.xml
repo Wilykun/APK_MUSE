@@ -19,6 +19,14 @@
          panggilan; tanpa ini suara panggilan bisa tidak keluar/masuk
          dengan benar di sebagian HP. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- v3.5: VPN GRATIS (VPNGate) + token auto-sync latar belakang.
+         BIND_VPN_SERVICE (izin signature, wajib untuk VpnService) +
+         FOREGROUND_SERVICE (izin normal, wajib untuk service foreground
+         API 28+). RECEIVE_BOOT_COMPLETED TIDAK ditambahkan — job token
+         dijadwalkan ulang tiap aplikasi dibuka (setPersisted(false)),
+         VPN tidak auto-start sesudah reboot (pengguna yang memulai). -->
+    <uses-permission android:name="android.permission.BIND_VPN_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
@@ -50,6 +58,31 @@
             android:exported="false"
             android:label="Proxy"
             android:configChanges="orientation|screenSize|keyboardHidden" />
+        <!-- v3.5: halaman VPN GRATIS (VPNGate) — daftar server + pilih
+             negara + hubung/putus. Internal saja; dibuka dari tombol
+             perisai di header MainActivity. -->
+        <activity
+            android:name=".VpnActivity"
+            android:exported="false"
+            android:label="VPN Gratis"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <!-- v3.5: VpnService OpenVPN (VPNGate) — BIND_VPN_SERVICE +
+             intent-filter android.net.VpnService WAJIB; service ini
+             yang memegang tunnel (system-wide). exported=false. -->
+        <service
+            android:name=".MuseVpnService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
+        <!-- v3.5: JobService sinkronisasi token latar belakang
+             (JobScheduler, ~15 menit) — BIND_JOB_SERVICE WAJIB. -->
+        <service
+            android:name=".TokenSyncJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
         <!-- v2.9: provider file kamera/unggah (murni framework, tanpa
              androidx) — melayani cacheDir/muse-uploads lewat
              content://com.wily.musemulti.fileprovider/uploads/<nama>.

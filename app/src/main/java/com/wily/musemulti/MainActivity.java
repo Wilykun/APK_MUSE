@@ -264,6 +264,12 @@ public class MainActivity extends Activity {
     // "" / tidak ada -> kartu tampil "Reset: —".
     public static final String KEY_TOKEN_RESET = "token_free_reset";
     public static final String KEY_TOKEN_X_RESET = "token_extra_reset";
+    // v3.5: stempel sinkronisasi token TERAKHIR (milis) per profil —
+    // ditulis TokenRestClient.applyResult + applyTokenScanResult
+    // (foreground) maupun JobService latar belakang; kartu + STATISTIK
+    // menampilkan "Terakhir diperbarui HH:MM" dari nilai ini. 0 = belum
+    // pernah. BUKAN angka token — hanya kapan terakhir diperbarui.
+    public static final String KEY_TOKEN_SYNC_TIME = "token_sync_time";
     // v2.0: URL ikon situs muse.ai yang terakhir berhasil diunduh
     // (disimpan di PREF_SETTINGS, bukan per profil — satu situs, satu
     // ikon). File gambarnya files/muse_icon.png (lihat ProfileAvatar).
@@ -462,6 +468,10 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         resolveTheme();
+        // v3.5: jadwalkan sinkronisasi token latar belakang
+        // (JobScheduler, minimum Android ~15 menit — JUJUR di UI,
+        // ini batas Android bukan bug). Idempotent.
+        TokenSyncScheduler.schedule(this);
         // v2.3: proses baru = tidak ada browser yang terbuka — hapus
         // penanda aktif basi (mis. proses mati saat browser terbuka).
         // BrowserActivity yang masih hidup menulis ulang penandanya
@@ -587,6 +597,27 @@ public class MainActivity extends Activity {
             }
         });
         header.addView(proxyButton);
+
+        // Tombol VPN v3.5 di header, di kiri tombol tema (di kanan
+        // tombol proxy): 48dp, ikon perisai; membuka halaman VPN
+        // GRATIS (VPNGate, pilih negara). Tiga tombol 48dp + logo
+        // 56dp muat di 390px (judul weight 1 + ellipsize sebagai
+        // pengaman bila mepet).
+        ImageButton vpnButton = new ImageButton(this);
+        vpnButton.setImageResource(R.drawable.ic_vpn);
+        vpnButton.setColorFilter(GREEN);
+        vpnButton.setBackground(outlineBtnBg(BORDER));
+        vpnButton.setPadding(dp(12), dp(12), dp(12), dp(12));
+        LinearLayout.LayoutParams vpnLp = new LinearLayout.LayoutParams(dp(48), dp(48));
+        vpnLp.setMargins(dp(8), 0, 0, 0);
+        vpnButton.setLayoutParams(vpnLp);
+        vpnButton.setContentDescription("VPN Gratis");
+        vpnButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, VpnActivity.class));
+            }
+        });
+        header.addView(vpnButton);
 
         // Tombol tema v1.5 di pojok kanan atas header: 48dp, ikon vector
         // (bulan/matahari/otomatis), tidak menutupi judul (judul weight 1).
@@ -1157,6 +1188,13 @@ public class MainActivity extends Activity {
      *  Tiap langkah cek flag batal + nomor urutan; watchdog 15 detik
      *  lanjut ke kandidat berikut (atau profil berikut bila batas
      *  45 detik per profil lewat). */
+    /** v3.5: jalur foreground REST dulu — coba endpoint subscription
+     *  muse.ai dengan cookie sesi profil tersimpan lewat HTTP biasa
+     *  (TokenRestClient, TANPA WebView). Berhasil -> nilai ditulis +
+     *  lanjut profil berikut (lebih ringan dari hidden WebView).
+     *  Gagal/403 -> lanjut ke jalur lama (hidden WebView: JSON v3.2
+     *  lalu pindaian DOM TOKEN_JS). Nilai lama dipertahankan bila
+     *  keduanya gagal. */
     private void loadRefreshProfile(final int pid) {
         if (refreshWebView == null) {
             processNextRefreshProfile();
@@ -1172,6 +1210,35 @@ public class MainActivity extends Activity {
         refreshCandidates = ProfileStats.refreshUrlCandidates(
                 prefs(pid).getString(KEY_LAST_URL, ""), HOME_URL);
         refreshUrlIndex = 0;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final TokenRestClient.Result rest =
+                        TokenRestClient.fetchForProfile(
+                                MainActivity.this, pid);
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (refreshCancelled || seq != refreshSeq) {
+                            finishTokenRefreshCycle();
+                            return;
+                        }
+                        if (rest != null) {
+                            boolean changed = TokenRestClient
+                                    .applyResult(MainActivity.this,
+                                            pid, rest);
+                            if (changed) buildProfileCards();
+                            processNextRefreshProfile();
+                            return;
+                        }
+                        loadRefreshProfileWebView(pid, seq);
+                    }
+                });
+            }
+        }, "MuseTokenRest").start();
+    }
+
+    /** Jalur lama refresh foreground: hidden WebView (v3.0/v3.2). */
+    private void loadRefreshProfileWebView(final int pid,
+            final int seq) {
         clearCookiesOnly(new Runnable() {
             @Override public void run() {
                 if (refreshCancelled || seq != refreshSeq) {
@@ -1419,6 +1486,9 @@ public class MainActivity extends Activity {
             if (!xr.equals(p.getString(KEY_TOKEN_X_RESET, ""))) changed = true;
             e.putString(KEY_TOKEN_X_RESET, xr);
         }
+        // v3.5: stempel sinkronisasi — ditulis tiap pindaian DOM yang
+        // menemukan nilai (bukan bila pindaian kosong).
+        e.putLong(KEY_TOKEN_SYNC_TIME, now);
         e.apply();
         return changed;
     }
@@ -1462,6 +1532,12 @@ public class MainActivity extends Activity {
                 changed = true;
             }
             e.putLong(KEY_TOKEN_X_TIME, now);
+        }
+        // v3.5: stempel sinkronisasi — ditulis bila JSON valid dan
+        // menulis sesuatu (changed dihitung pemanggil; stempel
+        // ditulis di sini supaya nilai yang sama pun tercatat segar).
+        if (r[0] >= 0 || r[1] >= 0 || r[2] >= 0) {
+            e.putLong(KEY_TOKEN_SYNC_TIME, now);
         }
         e.apply();
         return changed;
@@ -2068,6 +2144,27 @@ public class MainActivity extends Activity {
         taskRow.addView(taskText, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         statsContainer.addView(taskRow);
+        // v3.5: catatan sinkronisasi token latar belakang — stempel
+        // terakhir dari SEMUA profil login (yang terbaru) + JUJUR:
+        // job latar belakang jalan minimum tiap ~15 menit (batas
+        // Android, bukan bug); refresh foreground 60 detik + habis
+        // balasan tetap jalan saat aplikasi dibuka.
+        long latestSync = 0;
+        for (int i = 1; i <= total; i++) {
+            long t = prefs(i).getLong(KEY_TOKEN_SYNC_TIME, 0);
+            if (t > latestSync) latestSync = t;
+        }
+        TextView syncNote = new TextView(this);
+        syncNote.setText("Token diperbarui: "
+                + ProfileStats.formatSyncTime(latestSync)
+                + "  •  Sync latar ~15 mnt (batas Android)");
+        syncNote.setTextSize(10);
+        syncNote.setTextColor(MUTED);
+        syncNote.setGravity(Gravity.CENTER_HORIZONTAL);
+        syncNote.setSingleLine(true);
+        syncNote.setEllipsize(TextUtils.TruncateAt.END);
+        syncNote.setPadding(0, dp(4), 0, 0);
+        statsContainer.addView(syncNote);
     }
 
     /** Satu baris grid statistik: dua kotak bersebelahan (weight 1). */
@@ -2258,6 +2355,20 @@ public class MainActivity extends Activity {
         block.setPadding(0, dp(4), 0, 0);
         block.addView(tokenRow(pid, false));
         block.addView(tokenRow(pid, true));
+        // v3.5: stempel sinkronisasi token terakhir — "Terakhir
+        // diperbarui HH:MM" (atau "—" bila belum pernah). Data dari
+        // KEY_TOKEN_SYNC_TIME (ditulis tiap refresh foreground yang
+        // berhasil maupun job latar belakang). BUKAN angka token.
+        TextView syncTv = new TextView(this);
+        long syncTime = prefs(pid).getLong(KEY_TOKEN_SYNC_TIME, 0);
+        syncTv.setText("Terakhir diperbarui "
+                + ProfileStats.formatSyncTime(syncTime));
+        syncTv.setTextSize(10);
+        syncTv.setTextColor(MUTED);
+        syncTv.setSingleLine(true);
+        syncTv.setEllipsize(TextUtils.TruncateAt.END);
+        syncTv.setPadding(0, dp(2), 0, 0);
+        block.addView(syncTv);
         return block;
     }
 

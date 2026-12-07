@@ -506,6 +506,21 @@ public final class ProfileStats {
                 c.get(Calendar.MINUTE));
     }
 
+    /**
+     * v3.5: format stempel sinkronisasi token — "HH:MM" (jam:menit,
+     * TANPA detik, zona waktu HP) untuk baris "Terakhir diperbarui"
+     * di kartu profil + catatan STATISTIK. 0 / negatif -> "—"
+     * (belum pernah disinkronkan). Tidak pernah throw.
+     */
+    public static String formatSyncTime(long millis) {
+        if (millis <= 0) return "—";
+        Calendar c = Calendar.getInstance();
+        c.setTimeInMillis(millis);
+        return String.format(Locale.getDefault(), "%02d:%02d",
+                c.get(Calendar.HOUR_OF_DAY),
+                c.get(Calendar.MINUTE));
+    }
+
     /** True bila milidetik itu jatuh pada hari ini (zona waktu HP). */
     public static boolean isToday(long millis) {
         if (millis <= 0) return false;

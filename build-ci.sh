@@ -10,7 +10,12 @@
 #     update menimpa APK release karena sertifikatnya beda).
 #
 # Cara pakai di CI:  ./build-ci.sh
-# Hasil: output/Muse-Multi-v3.4-unsigned.apk
+# Hasil: output/Muse-Multi-v3.5-unsigned.apk
+#
+# v3.5: binary OpenVPN prebuilt (ics-openvpn v0.7.69) TIDAK disimpan di
+# repo (push-files menolak binary) — skrip ini mengunduh APK resmi
+# ics-openvpn dari GitHub Releases saat build, lalu mengekstrak
+# libovpnexec.so + libopenvpn.so (arm64-v8a + armeabi-v7a) ke APK.
 #
 # v3.4: ProxyController butuh androidx.webkit. Binary jar TIDAK disimpan di
 # repo (push-files menolak binary) — skrip ini mengunduhnya dari Google
@@ -54,6 +59,19 @@ CORE_JAR="$BUILD_DIR/libs/core/classes.jar"
 ls -lh "$WEBKIT_JAR" "$ANNOT_JAR" "$CORE_JAR"
 cd "$ROOT"
 
+echo "== 0.6 unduh binary OpenVPN prebuilt (v3.5, ics-openvpn) =="
+# APK resmi ics-openvpn v0.7.69 dari GitHub Releases (schwabe/
+# ics-openvpn). SHA-256 dicatat di libs/README-libs.md; bila hash
+# tidak cocok, build BERHENTI (jangan pakai binary tak dikenal).
+mkdir -p "$BUILD_DIR/openvpn"
+cd "$BUILD_DIR/openvpn"
+curl -fsSL -o ics-openvpn-0.7.69.apk "https://github.com/schwabe/ics-openvpn/releases/download/v0.7.69/ics-openvpn-0.7.69.apk"
+echo "883b90c4640c94ed3fc1fb6e078341d85276fb66cecb277cb8cd4c3ba4426efb  ics-openvpn-0.7.69.apk" | sha256sum -c -
+mkdir -p native-libs
+unzip -qo ics-openvpn-0.7.69.apk "lib/arm64-v8a/libovpnexec.so" "lib/arm64-v8a/libopenvpn.so" "lib/armeabi-v7a/libovpnexec.so" "lib/armeabi-v7a/libopenvpn.so" -d native-libs
+ls -lh native-libs/lib/arm64-v8a/ native-libs/lib/armeabi-v7a/
+cd "$ROOT"
+
 echo "== 1. aapt2 compile resources =="
 "$BT/aapt2" compile --dir "$ROOT/app/src/main/res" -o "$BUILD_DIR/compiled.zip"
 
@@ -64,7 +82,7 @@ echo "== 2. aapt2 link (minSdk 21, targetSdk 28) =="
   --java "$BUILD_DIR/gen" \
   --auto-add-overlay \
   --min-sdk-version 21 --target-sdk-version 28 \
-  --version-code 25 --version-name 3.4 \
+  --version-code 26 --version-name 3.5 \
   "$BUILD_DIR/compiled.zip"
 
 echo "== 3. javac (Java 8 target, android.jar API 34) =="
@@ -93,11 +111,24 @@ with zipfile.ZipFile(apk, 'a', zipfile.ZIP_DEFLATED) as z:
 print("classes.dex ditambahkan ke", apk)
 EOF
 
+echo "== 5b. tambah native libs OpenVPN (v3.5) =="
+python3 - "$BUILD_DIR/app-unaligned.apk" "$BUILD_DIR/openvpn/native-libs" <<'EOF'
+import sys, zipfile, os
+apk, libs = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(apk, 'a', zipfile.ZIP_DEFLATED) as z:
+    for abi in ("arm64-v8a", "armeabi-v7a"):
+        for name in ("libovpnexec.so", "libopenvpn.so"):
+            path = os.path.join(libs, "lib", abi, name)
+            arc = "lib/%s/%s" % (abi, name)
+            z.write(path, arc, compress_type=zipfile.ZIP_STORED)
+            print("ditambahkan:", arc)
+EOF
+
 echo "== 6. zipalign -> APK unsigned =="
-"$BT/zipalign" -f 4 "$BUILD_DIR/app-unaligned.apk" "$ROOT/output/Muse-Multi-v3.4-unsigned.apk"
+"$BT/zipalign" -f 4 "$BUILD_DIR/app-unaligned.apk" "$ROOT/output/Muse-Multi-v3.5-unsigned.apk"
 
 echo "== 7. verifikasi (unsigned: hanya badging, belum ada tanda tangan) =="
-"$BT/aapt2" dump badging "$ROOT/output/Muse-Multi-v3.4-unsigned.apk"
+"$BT/aapt2" dump badging "$ROOT/output/Muse-Multi-v3.5-unsigned.apk"
 ls -lh "$ROOT/output/"
-sha256sum "$ROOT/output/Muse-Multi-v3.4-unsigned.apk"
+sha256sum "$ROOT/output/Muse-Multi-v3.5-unsigned.apk"
 echo "BUILD CI OK (unsigned)"

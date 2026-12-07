@@ -25,7 +25,7 @@ $BT/aapt2 link -o $BUILD_DIR/app-unaligned.apk \
   --java $BUILD_DIR/gen \
   --auto-add-overlay \
   --min-sdk-version 21 --target-sdk-version 28 \
-  --version-code 25 --version-name 3.4 \
+  --version-code 26 --version-name 3.5 \
   $BUILD_DIR/compiled.zip
 
 echo "== 3. javac (Java 8 target, android.jar API 34) =="
@@ -48,7 +48,14 @@ javac -encoding UTF-8 -source 8 -target 8 -bootclasspath $ANDROID_JAR \
   $ROOT/app/src/main/java/com/wily/musemulti/MuseFileProvider.java \
   $ROOT/app/src/main/java/com/wily/musemulti/ProxyStore.java \
   $ROOT/app/src/main/java/com/wily/musemulti/ProxyApply.java \
-  $ROOT/app/src/main/java/com/wily/musemulti/ProxyActivity.java
+  $ROOT/app/src/main/java/com/wily/musemulti/ProxyActivity.java \
+  $ROOT/app/src/main/java/com/wily/musemulti/VpnGateApi.java \
+  $ROOT/app/src/main/java/com/wily/musemulti/VpnStore.java \
+  $ROOT/app/src/main/java/com/wily/musemulti/MuseVpnService.java \
+  $ROOT/app/src/main/java/com/wily/musemulti/VpnActivity.java \
+  $ROOT/app/src/main/java/com/wily/musemulti/TokenRestClient.java \
+  $ROOT/app/src/main/java/com/wily/musemulti/TokenSyncJobService.java \
+  $ROOT/app/src/main/java/com/wily/musemulti/TokenSyncScheduler.java
 
 echo "== 4. d8 -> classes.dex =="
 cd $BUILD_DIR/classes && jar cf $BUILD_DIR/classes.jar . && cd $BUILD_DIR
@@ -65,6 +72,25 @@ with zipfile.ZipFile(apk, 'a', zipfile.ZIP_DEFLATED) as z:
 print("classes.dex ditambahkan ke", apk)
 EOF
 
+echo "== 5b. tambah native libs OpenVPN (v3.5) =="
+# Binary OpenVPN prebuilt ics-openvpn v0.7.69 (libovpnexec.so launcher +
+# libopenvpn.so) — dikemas sebagai native lib APK supaya PackageManager
+# mengekstraknya ke nativeLibraryDir saat install (persis cara
+# ics-openvpn sendiri). .so TIDAK dikompres (STORED, alignment 4KB
+# dijaga zipalign) supaya bisa dieksekusi langsung dari APK path.
+# ABI: arm64-v8a (wajib) + armeabi-v7a (ukuran masih wajar).
+python3 - "$BUILD_DIR/app-unaligned.apk" "$ROOT/native-libs" <<'EOF'
+import sys, zipfile, os
+apk, libs = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(apk, 'a', zipfile.ZIP_DEFLATED) as z:
+    for abi in ("arm64-v8a", "armeabi-v7a"):
+        for name in ("libovpnexec.so", "libopenvpn.so"):
+            path = os.path.join(libs, abi, name)
+            arc = "lib/%s/%s" % (abi, name)
+            z.write(path, arc, compress_type=zipfile.ZIP_STORED)
+            print("ditambahkan:", arc)
+EOF
+
 echo "== 6. zipalign =="
 $BT/zipalign -f 4 $BUILD_DIR/app-unaligned.apk $BUILD_DIR/app-aligned.apk
 
@@ -77,11 +103,11 @@ fi
 source $ROOT/keystore/keystore-pass.env
 $BT/apksigner sign --ks "$KS" --ks-pass "pass:$KS_PASS" --key-pass "pass:$KEY_PASS" \
   --ks-key-alias musemulti \
-  --out $ROOT/output/Muse-Multi-v3.4-release.apk $BUILD_DIR/app-aligned.apk
+  --out $ROOT/output/Muse-Multi-v3.5-release.apk $BUILD_DIR/app-aligned.apk
 
 echo "== 8. verifikasi =="
-$BT/apksigner verify --verbose --print-certs $ROOT/output/Muse-Multi-v3.4-release.apk
-$BT/aapt2 dump badging $ROOT/output/Muse-Multi-v3.4-release.apk
+$BT/apksigner verify --verbose --print-certs $ROOT/output/Muse-Multi-v3.5-release.apk
+$BT/aapt2 dump badging $ROOT/output/Muse-Multi-v3.5-release.apk
 ls -lh $ROOT/output/
-sha256sum $ROOT/output/Muse-Multi-v3.4-release.apk
+sha256sum $ROOT/output/Muse-Multi-v3.5-release.apk
 echo "BUILD OK"
