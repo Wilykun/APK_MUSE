@@ -426,16 +426,32 @@ public final class DiskusiAdapters {
      *  v3.11: selector utama = [data-message-item]
      *  [data-message-role="assistant"] (driver muse-driver.mjs) —
      *  selector lama tetap sebagai jalan berikut + fallback blok
-     *  terdalam tetap ada. Hanya MEMBACA teks jawaban. */
+     *  terdalam tetap ada. Hanya MEMBACA teks jawaban.
+     *  v3.13: selektor UTAMA (primaryCount pertama — elemen pesan
+     *  asli [data-message-item]) menerima teks berapa pun panjangnya
+     *  (>= 1): jawaban pendek ("Halo juga!", "Hai!") adalah jawaban
+     *  sungguhan dan TIDAK BOLEH dilewati — bila dilewati, baca jatuh
+     *  ke jawaban SEBELUMNYA (yang panjang) dan poll mengira jawaban
+     *  basi (itu gagal sistemik v3.12: semua panel menjawab sapaan
+     *  pendek, poll membaca jawaban lama terus). Batas >= 20 HANYA
+     *  untuk selektor generik + fallback blok terdalam (menyingkirkan
+     *  chrome UI seperti label/saran). */
     public static String buildReadJs(String[] messageSelectors) {
+        return buildReadJs(messageSelectors, 0);
+    }
+
+    public static String buildReadJs(String[] messageSelectors,
+            int primaryCount) {
         return "(function(){"
                 + "var SELS=" + quoteArray(messageSelectors) + ";"
+                + "var PRIM=" + primaryCount + ";"
                 + "function txt(el){return (el.innerText||el.textContent||'').trim();}"
                 + "try{"
                 + "for(var i=0;i<SELS.length;i++){"
+                + "var minLen=(i<PRIM)?1:20;"
                 + "var els=document.querySelectorAll(SELS[i]);"
                 + "for(var j=els.length-1;j>=0;j--){var t=txt(els[j]);"
-                + "if(t.length>=20)return t;}"
+                + "if(t.length>=minLen)return t;}"
                 + "}"
                 + "var cands=document.querySelectorAll('div,p,section,article,li');"
                 + "var checked=0;"
@@ -573,13 +589,69 @@ public final class DiskusiAdapters {
                 + "})()";
     }
 
-    /** JS baca pesan asisten terakhir panel Muse. */
+    /** JS baca pesan asisten terakhir panel Muse. v3.13: dua
+     *  selektor utama ([data-message-item] asisten) adalah pesan
+     *  asli — teks pendek pun dikembalikan (lihat buildReadJs). */
     public static String museReadLastScript() {
         String[] all = new String[MUSE_MESSAGES.length + GENERIC_MSG.length];
         System.arraycopy(MUSE_MESSAGES, 0, all, 0, MUSE_MESSAGES.length);
         System.arraycopy(GENERIC_MSG, 0, all, MUSE_MESSAGES.length,
                 GENERIC_MSG.length);
-        return buildReadJs(all);
+        return buildReadJs(all, MUSE_MESSAGES.length);
+    }
+
+    /** v3.13: JS baca baseline jawaban — jumlah pesan asisten +
+     *  teks pesan asisten terakhir, dalam SATU evaluasi:
+     *  "jumlah\nteks". Dipakai (a) SEBELUM kirim (di sendOwnAttempt,
+     *  langkah 2 — baseline HARUS dari sebelum pesan dikirim, bukan
+     *  sesudah "ok"), dan (b) tiap tick poll (jumlah naik = jawaban
+     *  baru walau teksnya sama persis dengan jawaban lama).
+     *  Jumlah dihitung dari [data-message-item] yang sama dengan
+     *  verifikasi kirim (museUserMessageCountScript); teks memakai
+     *  buildReadJs yang sama dengan museReadLastScript. */
+    public static String museAssistantBaselineScript() {
+        String[] all = new String[MUSE_MESSAGES.length + GENERIC_MSG.length];
+        System.arraycopy(MUSE_MESSAGES, 0, all, 0, MUSE_MESSAGES.length);
+        System.arraycopy(GENERIC_MSG, 0, all, MUSE_MESSAGES.length,
+                GENERIC_MSG.length);
+        return "(function(){"
+                + "try{"
+                + "var c=document.querySelectorAll("
+                + "'[data-message-item][data-message-role=\"assistant\"]')"
+                + ".length;"
+                + "var t=(" + buildReadJs(all, MUSE_MESSAGES.length)
+                + ")();"
+                + "return c+'\\n'+t;"
+                + "}catch(e){return '0\\n';}"
+                + "})()";
+    }
+
+    /** v3.13: hasil museAssistantBaselineScript — jumlah pesan
+     *  asisten + teks jawaban terakhir. count < 0 = tidak diketahui
+     *  (baca gagal / format rusak). */
+    public static final class AssistantBaseline {
+        public final int count;
+        public final String text;
+        public AssistantBaseline(int count, String text) {
+            this.count = count;
+            this.text = text == null ? "" : text;
+        }
+    }
+
+    /** v3.13: urai "jumlah\nteks" dari museAssistantBaselineScript.
+     *  null bila masukan null; count -1 bila baris pertama bukan
+     *  angka (teks tetap dipakai). */
+    public static AssistantBaseline parseAssistantBaseline(String raw) {
+        if (raw == null) return null;
+        int nl = raw.indexOf('\n');
+        if (nl < 0) return new AssistantBaseline(-1, raw);
+        int c;
+        try {
+            c = Integer.parseInt(raw.substring(0, nl).trim());
+        } catch (NumberFormatException e) {
+            c = -1;
+        }
+        return new AssistantBaseline(c, raw.substring(nl + 1));
     }
 
     /** JS cek panel Muse sedang menjawab. */

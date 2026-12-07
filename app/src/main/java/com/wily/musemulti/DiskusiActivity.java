@@ -153,6 +153,12 @@ public class DiskusiActivity extends Activity {
 
     private static final String CMD_SEND = "send";
     private static final String CMD_READ = "read";
+    /** v3.13: "read-count" -> jawab "jumlah\nteks" (jumlah pesan
+     *  asisten + teks jawaban terakhir, lihat
+     *  DiskusiAdapters.museAssistantBaselineScript) — dipakai poll
+     *  jawaban supaya jawaban baru dikenali juga dari jumlah pesan
+     *  yang naik, bukan hanya dari teks yang berubah. */
+    private static final String CMD_READ_COUNT = "read-count";
     private static final String CMD_GENERATING = "generating";
     /** v3.8: "ping" -> jawab "pong" (tanpa WebView — proses hidup). */
     private static final String CMD_PING = "ping";
@@ -370,6 +376,11 @@ public class DiskusiActivity extends Activity {
     private static final class PanelPoll {
         String baseline = "";
         boolean baselineSet = false;
+        /** v3.13: jumlah pesan asisten saat baseline dibaca
+         *  (pra-kirim) — jawaban baru dikenali juga dari jumlah
+         *  yang naik, bukan hanya dari teks yang berubah. -1 =
+         *  tidak diketahui (baseline dari jalan lama). */
+        int baselineCount = -1;
         String lastSnapshot = "";
         int stableCount = 0;
         int pollCount = 0;
@@ -436,6 +447,9 @@ public class DiskusiActivity extends Activity {
     private int relayStableCount = 0;
     private String relayBaseline = "";
     private boolean relayBaselineSet = false;
+    /** v3.13: jumlah pesan asisten saat baseline giliran dibaca
+     *  (pra-kirim) — lihat PanelPoll.baselineCount. */
+    private int relayBaselineCount = -1;
     private String relayLastSnapshot = "";
     /** v3.9: transkrip estafet/review kini di DISK
      *  (DiskusiState) — bukan lagi daftar di memori instance ini
@@ -1453,6 +1467,16 @@ public class DiskusiActivity extends Activity {
                                 sendResult(seq, from, result);
                             }
                         });
+                    } else if (CMD_READ_COUNT.equals(cmd)) {
+                        // v3.13: baca gabungan jumlah + teks untuk
+                        // poll jawaban (lihat readLastWithCount).
+                        readLastWithCountFromOwnPanel(
+                                new ResultCallback() {
+                                    @Override
+                                    public void onResult(String result) {
+                                        sendResult(seq, from, result);
+                                    }
+                                });
                     } else if (CMD_GENERATING.equals(cmd)) {
                         isGeneratingOwnPanel(new BoolCallback() {
                             @Override
@@ -1716,33 +1740,77 @@ public class DiskusiActivity extends Activity {
                             return;
                         }
                         final int before = parseUserCount(b);
-                        // Langkah 3: fokus editor + kosongkan.
+                        // v3.13: tangkap BASELINE PRA-KIRIM sebelum
+                        // pesan diketik — jawaban terakhir + jumlah
+                        // pesan asisten SEBELUM Enter. Ditulis ke
+                        // disk (DiskusiState) supaya poll di ruangan
+                        // (proses lain) memakai baseline ini, bukan
+                        // membaca sesudah "ok" (baca sesudah kirim
+                        // bisa terlambat melewati jawaban AI bila
+                        // WebView panel sudah di latar — itu akar
+                        // gagal sistemik v3.12). Bila baca baseline
+                        // gagal, kirim TETAP jalan (poll memakai
+                        // jalan lama).
                         evalJsGuarded(wv,
-                                DiskusiAdapters.museFocusEditorScript(),
+                                DiskusiAdapters
+                                        .museAssistantBaselineScript(),
                                 DiskusiLogic.CMD_TIMEOUT_READ_MS,
                                 new android.webkit.ValueCallback<String>() {
                                     @Override
                                     public void onReceiveValue(
-                                            String rawFocus) {
-                                        String f = DiskusiAdapters
-                                                .unquoteJs(rawFocus);
-                                        if (f == null) {
-                                            finishOwnAttempt(text,
-                                                    onResult, attempt,
-                                                    "timeout");
-                                        } else if ("no-input".equals(f)) {
-                                            onResult.onResult("no-input");
-                                        } else if (!"ready".equals(f)) {
-                                            finishOwnAttempt(text,
-                                                    onResult, attempt,
-                                                    "type-failed");
-                                        } else {
-                                            typeOwnPanel(wv, text,
-                                                    attempt, before,
-                                                    onResult);
+                                            String rawBase) {
+                                        String rb = DiskusiAdapters
+                                                .unquoteJs(rawBase);
+                                        if (rb != null) {
+                                            DiskusiAdapters
+                                                    .AssistantBaseline ab =
+                                                    DiskusiAdapters
+                                                    .parseAssistantBaseline(
+                                                            rb);
+                                            if (ab != null) {
+                                                DiskusiState
+                                                        .writeSendBaseline(
+                                                                DiskusiActivity
+                                                                        .this,
+                                                                panelIndex,
+                                                                ab.text,
+                                                                ab.count);
+                                            }
                                         }
+                                        focusEditorAndType(wv, text,
+                                                attempt, before, onResult);
                                     }
                                 });
+                    }
+                });
+    }
+
+    /** Langkah 3: fokus editor + kosongkan, lalu lanjut ketik
+     *  (typeOwnPanel). Dipisah dari sendOwnAttempt supaya langkah
+     *  2 (tangkap baseline pra-kirim, v3.13) bisa disisipkan
+     *  sebelumnya tanpa menumpuk callback. */
+    private void focusEditorAndType(final WebView wv, final String text,
+            final int attempt, final int before,
+            final ResultCallback onResult) {
+        evalJsGuarded(wv,
+                DiskusiAdapters.museFocusEditorScript(),
+                DiskusiLogic.CMD_TIMEOUT_READ_MS,
+                new android.webkit.ValueCallback<String>() {
+                    @Override
+                    public void onReceiveValue(String rawFocus) {
+                        String f = DiskusiAdapters.unquoteJs(rawFocus);
+                        if (f == null) {
+                            finishOwnAttempt(text, onResult, attempt,
+                                    "timeout");
+                        } else if ("no-input".equals(f)) {
+                            onResult.onResult("no-input");
+                        } else if (!"ready".equals(f)) {
+                            finishOwnAttempt(text, onResult, attempt,
+                                    "type-failed");
+                        } else {
+                            typeOwnPanel(wv, text, attempt, before,
+                                    onResult);
+                        }
                     }
                 });
     }
@@ -2563,6 +2631,50 @@ public class DiskusiActivity extends Activity {
                 });
     }
 
+    /** v3.13: baca gabungan "jumlah\nteks" (jumlah pesan asisten +
+     *  teks jawaban terakhir) dari panel [index] — dipakai poll
+     *  jawaban supaya jawaban baru dikenali juga dari jumlah pesan
+     *  yang naik walau teksnya sama persis dengan jawaban lama.
+     *  null = panel tidak merespons (timeout). */
+    private void readLastWithCountFromPanel(int index,
+            final ResultCallback onResult) {
+        if (index == panelIndex) {
+            readLastWithCountFromOwnPanel(onResult);
+            return;
+        }
+        sendCommand(index, CMD_READ_COUNT, null,
+                DiskusiLogic.CMD_TIMEOUT_READ_MS,
+                new ResultCallback() {
+                    @Override
+                    public void onResult(String result) {
+                        onResult.onResult(
+                                "timeout".equals(result) ? null : result);
+                    }
+                });
+    }
+
+    /** v3.13: baca gabungan "jumlah\nteks" dari WebView panel
+     *  instance ini. null = timeout (bukan ""), supaya pemanggil
+     *  menjalankan jalur warm-up seperti readLastFromOwnPanel. */
+    private void readLastWithCountFromOwnPanel(
+            final ResultCallback onResult) {
+        WebView wv = panelWebView;
+        if (wv == null) {
+            onResult.onResult(null);
+            return;
+        }
+        evalJsGuarded(wv,
+                DiskusiAdapters.museAssistantBaselineScript(),
+                DiskusiLogic.CMD_TIMEOUT_READ_MS,
+                new android.webkit.ValueCallback<String>() {
+                    @Override
+                    public void onReceiveValue(String raw) {
+                        String r = DiskusiAdapters.unquoteJs(raw);
+                        onResult.onResult(r == null ? null : r);
+                    }
+                });
+    }
+
     /** True kalau panel [index] sedang menjawab. Timeout = false. */
     private void isGeneratingPanel(int index, final BoolCallback onResult) {
         if (index == panelIndex) {
@@ -3199,6 +3311,22 @@ public class DiskusiActivity extends Activity {
         poll.startMs = System.currentTimeMillis();
         poll.active = true;
         polls.put(index, poll);
+        // v3.13: baseline PRA-KIRIM dari disk dulu — ditulis proses
+        // panel sendiri SEBELUM Enter (lihat sendOwnAttempt langkah
+        // 2). Baseline dari disk tidak mungkin berisi jawaban baru,
+        // karena pesan belum dikirim saat baseline itu dibaca. Bila
+        // tidak ada baseline di disk (kirim lama / jalur darurat),
+        // pakai jalan lama: baca sesudah "ok".
+        DiskusiState.SendBaseline diskBase =
+                DiskusiState.readSendBaseline(this, index);
+        if (diskBase.found) {
+            poll.baseline = diskBase.text;
+            poll.baselineCount = diskBase.count;
+            poll.baselineSet = true;
+            poll.lastSnapshot = poll.baseline;
+            schedulePollTick(index, poll);
+            return;
+        }
         // Baseline = jawaban terakhir SEBELUM giliran ini — supaya
         // jawaban lama tidak dikira jawaban baru.
         readLastFromPanel(index, new ResultCallback() {
@@ -3242,17 +3370,26 @@ public class DiskusiActivity extends Activity {
             stopAnswerPoll(index);
             PanelResult r = resultFor(index);
             r.status = DiskusiLogic.STATUS_FAILED;
-            r.failReason = displayName(index)
-                    + ": menunggu jawaban lebih dari 150 detik.";
+            // v3.13: bila AI sempat terlihat menjawab, yang gagal
+            // adalah PEMBACAAN (bukan kirimnya) — katakan begitu,
+            // jangan "menunggu jawaban".
+            r.failReason = poll.wasGenerating
+                    ? DiskusiLogic.describeReadFailure(displayName(index))
+                    : displayName(index)
+                            + ": menunggu jawaban lebih dari 150 detik.";
             r.preview = r.failReason;
             rebuildResultsStrip();
             return;
         }
-        readLastFromPanel(index, new ResultCallback() {
+        // v3.13: baca gabungan "jumlah\nteks" — jawaban baru
+        // dikenali juga dari jumlah pesan asisten yang naik walau
+        // teksnya sama persis dengan jawaban lama (mis. AI menjawab
+        // sapaan yang sama dua ronde berturut-turut).
+        readLastWithCountFromPanel(index, new ResultCallback() {
             @Override
-            public void onResult(String text) {
+            public void onResult(String raw) {
                 if (!poll.active) return;
-                if (text == null) {
+                if (raw == null) {
                     // v3.8: panel tidak merespons di tengah poll —
                     // mungkin prosesnya dimatikan sistem. Coba
                     // PEMANASAN sekali (bukan gagal diam-diam):
@@ -3292,7 +3429,10 @@ public class DiskusiActivity extends Activity {
                     rebuildResultsStrip();
                     return;
                 }
-                final String snapshot = text;
+                DiskusiAdapters.AssistantBaseline ab =
+                        DiskusiAdapters.parseAssistantBaseline(raw);
+                final String snapshot = ab == null ? "" : ab.text;
+                final int assistantCount = ab == null ? -1 : ab.count;
                 if (snapshot.trim().isEmpty()) {
                     // v3.9: jawaban KOSONG — AI mungkin masih
                     // mengetik (cek tombol Stop) atau baca gagal.
@@ -3304,6 +3444,12 @@ public class DiskusiActivity extends Activity {
                         public void onResult(boolean generating) {
                             if (!poll.active) return;
                             if (generating) {
+                                // v3.13: AI terbukti menjawab walau
+                                // baca masih kosong — catat, supaya
+                                // gagal-basi tidak menuduh kirimnya
+                                // dan finishedByStop bisa jalan saat
+                                // jawaban muncul lalu berhenti.
+                                poll.wasGenerating = true;
                                 poll.emptyCount = 0;
                                 schedulePollTick(index, poll);
                             } else if (++poll.emptyCount
@@ -3330,9 +3476,19 @@ public class DiskusiActivity extends Activity {
                         if (!poll.active) return;
                         poll.pollCount++;
                         if (generating) poll.wasGenerating = true;
-                        boolean isNew = !snapshot.trim().isEmpty()
+                        // v3.13: jawaban BARU bila teksnya beda dari
+                        // baseline pra-kirim, ATAU jumlah pesan
+                        // asisten naik dari baseline (jumlah naik =
+                        // pesan baru walau teksnya sama persis dengan
+                        // jawaban lama — mis. dua sapaan identik
+                        // berturut-turut).
+                        boolean isNew = (!snapshot.trim().isEmpty()
                                 && (!poll.baselineSet
-                                        || !snapshot.equals(poll.baseline));
+                                        || !snapshot.equals(poll.baseline)))
+                                || (poll.baselineCount >= 0
+                                        && assistantCount >= 0
+                                        && assistantCount
+                                                > poll.baselineCount);
                         if (!isNew) {
                             poll.stableCount = 0;
                         } else if (generating) {
@@ -3351,7 +3507,20 @@ public class DiskusiActivity extends Activity {
                         // Tanpa ini, kartu "Menjawab" menggantung
                         // sampai timeout 150 detik (ronde 1-2 video
                         // v3.9: jawaban lama terbaca terus, AI diam).
-                        if (!isNew && !generating) {
+                        // v3.13: dua pengaman — (a) masa tenggang
+                        // STALE_GRACE_MS sejak poll dimulai: AI butuh
+                        // waktu untuk mulai menjawab, jadi pengecekan
+                        // basi sebelum itu tidak dihitung; (b) TIDAK
+                        // PERNAH gagal-basi bila AI sempat terlihat
+                        // menjawab di poll ini (wasGenerating) — AI
+                        // terbukti merespons, jadi yang gagal adalah
+                        // PEMBACAAN, bukan kirimnya (pesan sudah
+                        // terverifikasi masuk di v3.11).
+                        boolean pastGrace = System.currentTimeMillis()
+                                - poll.startMs
+                                >= DiskusiLogic.STALE_GRACE_MS;
+                        if (!isNew && !generating && pastGrace
+                                && !poll.wasGenerating) {
                             if (++poll.staleCount
                                     >= DiskusiLogic.STALE_POLLS_TO_FAIL) {
                                 stopAnswerPoll(index);
@@ -3955,6 +4124,26 @@ public class DiskusiActivity extends Activity {
      *  estafet (panel mungkin dimatikan sistem di tengah jalan). */
     private void readRelayBaseline(final int targetIndex,
             final String targetName) {
+        // v3.13: baseline PRA-KIRIM dari disk dulu (lihat
+        // startAnswerPoll) — bila ada, jangan baca lagi sesudah
+        // "ok" (bisa terlambat melewati jawaban AI).
+        DiskusiState.SendBaseline diskBase =
+                DiskusiState.readSendBaseline(this, targetIndex);
+        if (diskBase.found) {
+            relayBaseline = diskBase.text;
+            relayBaselineCount = diskBase.count;
+            relayBaselineSet = true;
+            relayLastSnapshot = diskBase.text;
+            relayStableCount = 0;
+            relayPollCount = 0;
+            relayTurnStartMs = System.currentTimeMillis();
+            relayWarmupTried = false;
+            relayEmptyCount = 0;
+            relayWasGenerating = false;
+            relayStaleCount = 0;
+            scheduleRelayPoll(targetIndex);
+            return;
+        }
         readLastFromPanel(targetIndex, new ResultCallback() {
             @Override
             public void onResult(String baseline) {
@@ -4000,6 +4189,7 @@ public class DiskusiActivity extends Activity {
                 }
                 relayBaseline = baseline;
                 relayBaselineSet = true;
+                relayBaselineCount = -1;
                 relayLastSnapshot = baseline;
                 relayStableCount = 0;
                 relayPollCount = 0;
@@ -4038,11 +4228,14 @@ public class DiskusiActivity extends Activity {
                     + "tidak terbaca.");
             return;
         }
-        readLastFromPanel(targetIndex, new ResultCallback() {
+        // v3.13: baca gabungan "jumlah\nteks" (lihat pollAnswer) —
+        // jawaban baru dikenali juga dari jumlah pesan asisten yang
+        // naik walau teksnya sama persis dengan jawaban lama.
+        readLastWithCountFromPanel(targetIndex, new ResultCallback() {
             @Override
-            public void onResult(String text) {
+            public void onResult(String raw) {
                 if (relayState != RELAY_RUNNING) return;
-                if (text == null) {
+                if (raw == null) {
                     // v3.8: panel hilang di tengah giliran — coba
                     // PEMANASAN sekali sebelum menghentikan estafet.
                     // v3.12: pemanasan lewat antrean (bukan langsung).
@@ -4080,7 +4273,10 @@ public class DiskusiActivity extends Activity {
                             + "panel ini.");
                     return;
                 }
-                final String snapshot = text;
+                DiskusiAdapters.AssistantBaseline ab =
+                        DiskusiAdapters.parseAssistantBaseline(raw);
+                final String snapshot = ab == null ? "" : ab.text;
+                final int assistantCount = ab == null ? -1 : ab.count;
                 if (snapshot.trim().isEmpty()) {
                     // v3.9: jawaban KOSONG di tengah giliran —
                     // sama seperti poll paralel: bila AI tidak
@@ -4092,6 +4288,9 @@ public class DiskusiActivity extends Activity {
                         public void onResult(boolean generating) {
                             if (relayState != RELAY_RUNNING) return;
                             if (generating) {
+                                // v3.13: AI terbukti menjawab walau
+                                // baca masih kosong (lihat pollAnswer).
+                                relayWasGenerating = true;
                                 relayEmptyCount = 0;
                                 relayHandler.postDelayed(self,
                                         DiskusiLogic.POLL_MS);
@@ -4121,9 +4320,16 @@ public class DiskusiActivity extends Activity {
                         if (relayState != RELAY_RUNNING) return;
                         relayPollCount++;
                         if (generating) relayWasGenerating = true;
-                        boolean isNew = !snapshot.trim().isEmpty()
+                        // v3.13: jawaban BARU bila teksnya beda dari
+                        // baseline pra-kirim, ATAU jumlah pesan
+                        // asisten naik dari baseline (lihat pollAnswer).
+                        boolean isNew = (!snapshot.trim().isEmpty()
                                 && (!relayBaselineSet
-                                        || !snapshot.equals(relayBaseline));
+                                        || !snapshot.equals(relayBaseline)))
+                                || (relayBaselineCount >= 0
+                                        && assistantCount >= 0
+                                        && assistantCount
+                                                > relayBaselineCount);
                         if (!isNew) {
                             relayStableCount = 0;
                         } else if (generating) {
@@ -4139,7 +4345,15 @@ public class DiskusiActivity extends Activity {
                         // berulang adalah jawaban LAMA dan AI tidak
                         // sedang menjawab (lihat pollAnswer) — jangan
                         // biarkan giliran menggantung sampai 150 detik.
-                        if (!isNew && !generating) {
+                        // v3.13: pengaman yang sama dengan poll
+                        // paralel — masa tenggang STALE_GRACE_MS +
+                        // TIDAK PERNAH gagal-basi bila AI sempat
+                        // terlihat menjawab di giliran ini.
+                        boolean pastGrace = System.currentTimeMillis()
+                                - relayTurnStartMs
+                                >= DiskusiLogic.STALE_GRACE_MS;
+                        if (!isNew && !generating && pastGrace
+                                && !relayWasGenerating) {
                             if (++relayStaleCount
                                     >= DiskusiLogic.STALE_POLLS_TO_FAIL) {
                                 finishRelay(chainName()

@@ -418,4 +418,107 @@ public final class DiskusiState {
         } catch (Exception ignored) {
         }
     }
+
+    // ---------- Baseline kirim (v3.13) ----------
+    //
+    // Jawaban terakhir + jumlah pesan asisten SEBELUM sebuah pesan
+    // dikirim — ditulis proses panel SEBELUM Enter (di
+    // sendOwnAttempt langkah 2) dan dibaca ruangan saat poll
+    // dimulai. Satu file kecil per panel
+    // (diskusi_baseline_<index>.txt, baris 1 = jumlah pesan
+    // asisten, sisanya = teks jawaban terakhir). Disimpan di disk
+    // (bukan SharedPreferences — di-cache per proses dan bisa basi
+    // antar-proses) supaya ruangan di proses lain melihat baseline
+    // yang ditulis proses panel — pola yang sama dengan transkrip
+    // (diskusi_transcript.json). TIDAK berisi cookie/sesi — hanya
+    // teks jawaban + jumlah.
+    //
+    // KENAPA HARUS SEBELUM KIRIM (akar gagal sistemik v3.12):
+    // baseline yang dibaca SESUDAH "ok" bisa dieksekusi TERLAMBAT
+    // (WebView panel sudah di latar saat antrean v3.12 membangunkan
+    // panel berikut — renderer di-throttle/dibekukan), sehingga
+    // baseline sudah berisi jawaban BARU; poll lalu membandingkan
+    // jawaban baru dengan dirinya sendiri (= "basi") dan gagal
+    // sesudah 3x cek di SEMUA panel. Baseline pra-kirim tidak
+    // mungkin berisi jawaban baru — pesan belum dikirim saat
+    // baseline dibaca.
+
+    private static final String BASELINE_FILE_PREFIX =
+            "diskusi_baseline_";
+
+    /** Hasil baca baseline kirim. found=false bila file tidak ada
+     *  / rusak (poll memakai jalan lama: baca sesudah "ok"). */
+    public static final class SendBaseline {
+        public final String text;
+        public final int count;
+        public final boolean found;
+        public SendBaseline(String text, int count, boolean found) {
+            this.text = text == null ? "" : text;
+            this.count = count;
+            this.found = found;
+        }
+    }
+
+    private static File baselineFile(Context ctx, int panelIndex) {
+        return new File(ctx.getFilesDir(),
+                BASELINE_FILE_PREFIX + panelIndex + ".txt");
+    }
+
+    /** Tulis baseline pra-kirim panel ini (dipanggil proses panel
+     *  sendiri, sebelum Enter). Menimpa baseline kirim sebelumnya. */
+    public static synchronized void writeSendBaseline(Context ctx,
+            int panelIndex, String text, int count) {
+        try {
+            File tmp = new File(ctx.getFilesDir(),
+                    BASELINE_FILE_PREFIX + panelIndex + ".tmp");
+            java.io.FileOutputStream out =
+                    new java.io.FileOutputStream(tmp);
+            try {
+                String body = count + "\n" + (text == null ? "" : text);
+                out.write(body.getBytes("UTF-8"));
+            } finally {
+                try {
+                    out.close();
+                } catch (Exception ignored) {
+                }
+            }
+            tmp.renameTo(baselineFile(ctx, panelIndex));
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Baca baseline pra-kirim panel ini (dipanggil ruangan saat
+     *  poll dimulai). */
+    public static synchronized SendBaseline readSendBaseline(
+            Context ctx, int panelIndex) {
+        File f = baselineFile(ctx, panelIndex);
+        if (!f.exists()) return new SendBaseline("", -1, false);
+        try {
+            java.io.FileInputStream in = new java.io.FileInputStream(f);
+            try {
+                java.io.ByteArrayOutputStream out =
+                        new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                String body = new String(out.toByteArray(), "UTF-8");
+                int nl = body.indexOf('\n');
+                if (nl < 0) return new SendBaseline("", -1, false);
+                int c;
+                try {
+                    c = Integer.parseInt(body.substring(0, nl).trim());
+                } catch (NumberFormatException e) {
+                    c = -1;
+                }
+                return new SendBaseline(body.substring(nl + 1), c, true);
+            } finally {
+                try {
+                    in.close();
+                } catch (Exception ignored) {
+                }
+            }
+        } catch (Exception e) {
+            return new SendBaseline("", -1, false);
+        }
+    }
 }

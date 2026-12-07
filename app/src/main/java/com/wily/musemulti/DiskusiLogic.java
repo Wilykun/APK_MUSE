@@ -92,6 +92,14 @@ public final class DiskusiLogic {
      *  timeout 150 detik. */
     public static final int STALE_POLLS_TO_FAIL = 3;
 
+    /** v3.13: masa tenggang sebelum gagal-basi mulai dihitung —
+     *  AI butuh waktu untuk mulai menjawab (cold start / berpikir);
+     *  pengecekan basi sebelum masa ini lewat tidak dihitung
+     *  (lihat pollAnswer — staleCount hanya naik bila poll sudah
+     *  berjalan lebih lama dari masa tenggang). Tanpa ini, jawaban
+     *  yang baru mulai terlambat sudah divonis "tidak menjawab". */
+    public static final long STALE_GRACE_MS = 8000L;
+
     /** Satu giliran / satu panel paling lama menunggu jawaban (ms). */
     public static final long ANSWER_TIMEOUT_MS = 150_000L;
 
@@ -622,11 +630,18 @@ public final class DiskusiLogic {
      *  (klik kirim sintetis diabaikan), atau AI tidak membalas.
      *  Ini yang membuat kartu "Menjawab —" menggantung sampai
      *  timeout 150 detik di v3.9: sekarang gagal cepat sesudah
-     *  STALE_POLLS_TO_FAIL pengecekan. */
+     *  STALE_POLLS_TO_FAIL pengecekan.
+     *  v3.13: kalimat "Pesan kemungkinan tidak masuk" DIHAPUS —
+     *  kirim di v3.11 SUDAH terverifikasi (pesan pengguna baru
+     *  muncul di chat), jadi tuduhan itu salah dan menyesatkan
+     *  (itu yang terjadi di video v3.12: pesan SUDAH masuk, tapi
+     *  baseline poll yang keracunan membuat kartu menuduh kirim
+     *  gagal). Yang benar: pesan sudah masuk, tapi belum ada
+     *  jawaban BARU yang terbaca. */
     public static String describeStaleAnswer(String panelName) {
-        return panelName + ": AI tidak menjawab — jawaban yang "
-                + "terbaca masih jawaban lama sesudah "
-                + STALE_POLLS_TO_FAIL + "x cek. Pesan kemungkinan "
-                + "tidak masuk ke chat panel. Tekan COBA LAGI.";
+        return panelName + ": AI belum menjawab — belum ada jawaban "
+                + "baru yang terbaca sesudah "
+                + STALE_POLLS_TO_FAIL + "x cek. Pesan sudah masuk ke "
+                + "chat panel. Tekan COBA LAGI.";
     }
 }
