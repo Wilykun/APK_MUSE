@@ -380,6 +380,9 @@ public class MainActivity extends Activity {
     private LinearLayout listContainer;
     private LinearLayout summaryContainer;
     private TextView titleSub;
+    // v3.12: kartu Ruangan Virtual di beranda (judul + subjudul live).
+    private LinearLayout virtualRoomCard;
+    private TextView virtualRoomSubtitle;
     // v1.9: seksi STATISTIK di bawah daftar profil — wadah + teks total
     // waktu login yang ikut berdetak tiap 1 detik (lihat buildStatsSection
     // dan updateLoginTimers). Angka lainnya dihitung ulang tiap
@@ -695,10 +698,13 @@ public class MainActivity extends Activity {
         sub.setPadding(0, 0, 0, dp(14));
         root.addView(sub);
 
-        // v3.7: baris aksi cepat di bawah header — Ruangan Diskusi +
+        // v3.7: baris aksi cepat di bawah header — Ruangan Virtual +
         // Kunci. Tombol ke-4 di header (390px) TIDAK muat (logo 56dp
         // + judul + 4 tombol 48dp), jadi di sini: dua tombol 48dp
         // sebaris, lebar penuh, ikon SVG + warna sesuai konteks.
+        // v3.12: tombol ini membuka halaman Ruangan Virtual yang
+        // SAMA dengan kartu lebar penuh di bawahnya — bukan dua
+        // ruangan yang berbeda.
         LinearLayout quickRow = new LinearLayout(this);
         quickRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams quickLp = new LinearLayout.LayoutParams(
@@ -708,7 +714,7 @@ public class MainActivity extends Activity {
         quickRow.setLayoutParams(quickLp);
 
         Button diskusiBtn = new Button(this);
-        diskusiBtn.setText("RUANGAN DISKUSI");
+        diskusiBtn.setText("RUANGAN VIRTUAL");
         diskusiBtn.setTextSize(12);
         diskusiBtn.setBackground(outlineBtnBg(GREEN));
         styleButton(diskusiBtn, GREEN);
@@ -749,6 +755,63 @@ public class MainActivity extends Activity {
         });
         quickRow.addView(lockBtn);
         root.addView(quickRow);
+
+        // v3.12: kartu Ruangan Virtual lebar penuh — halaman sendiri
+        // untuk diskusi semua akun Muse: semua panel terhubung
+        // otomatis begitu halaman dibuka, tanpa buka tab manual.
+        // Ketuk kartu ini (atau tombol di atas) membuka ruangan
+        // yang SAMA. Subjudul live: jumlah panel + yang login.
+        virtualRoomCard = new LinearLayout(this);
+        virtualRoomCard.setOrientation(LinearLayout.HORIZONTAL);
+        virtualRoomCard.setGravity(Gravity.CENTER_VERTICAL);
+        virtualRoomCard.setBackground(cardBg());
+        virtualRoomCard.setPadding(dp(14), dp(14), dp(14), dp(14));
+        LinearLayout.LayoutParams vrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        vrLp.setMargins(0, 0, 0, dp(14));
+        virtualRoomCard.setLayoutParams(vrLp);
+        virtualRoomCard.setClickable(true);
+        virtualRoomCard.setFocusable(true);
+        ImageView vrIcon = new ImageView(this);
+        vrIcon.setImageResource(R.drawable.ic_group);
+        vrIcon.setColorFilter(GREEN);
+        LinearLayout.LayoutParams vrIconLp = new LinearLayout.LayoutParams(
+                dp(40), dp(40));
+        vrIconLp.setMargins(0, 0, dp(12), 0);
+        vrIcon.setLayoutParams(vrIconLp);
+        virtualRoomCard.addView(vrIcon);
+        LinearLayout vrText = new LinearLayout(this);
+        vrText.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams vrTextLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        vrText.setLayoutParams(vrTextLp);
+        TextView vrTitle = new TextView(this);
+        vrTitle.setText("RUANGAN VIRTUAL");
+        vrTitle.setTextSize(15);
+        vrTitle.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        vrTitle.setTextColor(TEXT);
+        vrText.addView(vrTitle);
+        virtualRoomSubtitle = new TextView(this);
+        virtualRoomSubtitle.setTextSize(12);
+        virtualRoomSubtitle.setTypeface(Typeface.MONOSPACE);
+        virtualRoomSubtitle.setTextColor(MUTED);
+        vrText.addView(virtualRoomSubtitle);
+        virtualRoomCard.addView(vrText);
+        TextView vrArrow = new TextView(this);
+        vrArrow.setText(">");
+        vrArrow.setTextSize(20);
+        vrArrow.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        vrArrow.setTextColor(GREEN);
+        virtualRoomCard.addView(vrArrow);
+        virtualRoomCard.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                DiskusiActivity.launchRoom(MainActivity.this);
+            }
+        });
+        root.addView(virtualRoomCard);
+        updateVirtualRoomCard();
 
         // Kartu ringkasan — diisi ulang di buildProfileCards().
         summaryContainer = new LinearLayout(this);
@@ -1082,6 +1145,7 @@ public class MainActivity extends Activity {
         // kembali dari browser — segarkan tampilannya.
         refreshHeaderLogo();
         buildProfileCards();
+        updateVirtualRoomCard();
         startLoginTimer();
         // v3.0: refresh token + reset sekali bila sudah >60 detik sejak
         // refresh terakhir (atau belum pernah) — lalu tiap 60 detik
@@ -2156,6 +2220,7 @@ public class MainActivity extends Activity {
     private void buildProfileCards() {
         updateThemeIcon();
         updateSummary();
+        updateVirtualRoomCard();
         buildStatsSection();
         if (titleSub != null) {
             titleSub.setText(getProfileCount() + " PROFIL  \u2022  MUSE.AI");
@@ -2167,6 +2232,26 @@ public class MainActivity extends Activity {
         // v3.7: segarkan shortcut dinamis tiap daftar profil berubah
         // (tekan lama ikon aplikasi → buka profil langsung).
         ProfileShortcuts.refresh(this);
+    }
+
+    /** v3.12: subjudul live kartu Ruangan Virtual — "N panel •
+     *  M login — semua terhubung otomatis saat dibuka". Bila belum
+     *  ada panel yang login, subjudul jujur menyuruh login dulu
+     *  (bukan angka palsu). */
+    private void updateVirtualRoomCard() {
+        if (virtualRoomSubtitle == null) return;
+        int total = getProfileCount();
+        int loggedIn = 0;
+        for (int i = 1; i <= total; i++) {
+            if (isProfileLoggedIn(i)) loggedIn++;
+        }
+        if (loggedIn == 0) {
+            virtualRoomSubtitle.setText(total + " panel • belum ada "
+                    + "yang login — login dulu, lalu masuk ruangan");
+        } else {
+            virtualRoomSubtitle.setText(total + " panel • " + loggedIn
+                    + " login — semua terhubung otomatis saat dibuka");
+        }
     }
 
     /**

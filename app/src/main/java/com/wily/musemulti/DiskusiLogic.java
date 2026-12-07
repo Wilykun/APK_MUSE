@@ -246,8 +246,45 @@ public final class DiskusiLogic {
     /** Jeda antar percobaan ping saat membangunkan panel (ms). */
     public static final long WARMUP_POLL_MS = 700L;
 
-    /** Batas TOTAL pemanasan satu panel — sesudah ini Gagal. */
-    public static final long WARMUP_TOTAL_MS = 20_000L;
+    /** Batas TOTAL pemanasan satu panel — sesudah ini Gagal.
+     *  v3.12: 20 detik TERBUKTI kurang (bukti HP 7 Des ~16:53
+     *  WIB: Hintolgede "Menyiapkan…" ~16-20 detik lalu gagal) —
+     *  WebView dingin + muat muse.ai di proses latar yang
+     *  dibatasi CPU bisa butuh lebih lama. 60 detik. */
+    public static final long WARMUP_TOTAL_MS = 60_000L;
+
+    /** v3.12: bila sesudah ini belum ada "pong" sama sekali,
+     *  startActivity dikeluarkan LAGI (peluncuran pertama bisa
+     *  hilang saat sistem sibuk). */
+    public static final long WARMUP_REWAKE_AFTER_MS = 4_000L;
+
+    /** v3.12: maksimal startActivity per satu pemanasan. */
+    public static final int MAX_WAKE_ATTEMPTS = 2;
+
+    /** v3.12: jeda keep-alive — ruangan (instance 0) menge-ping
+     *  semua panel lain tiap ini selama ruangan dibuka, supaya
+     *  panel yang mati ketahuan SEBELUM pengguna menekan KIRIM. */
+    public static final long KEEPALIVE_MS = 30_000L;
+
+    // ---------- Status koneksi panel (strip "PANEL TERHUBUNG",
+    // v3.12 — Ruangan Virtual) ----------
+
+    public static final int CONN_UNKNOWN = 0;
+    public static final int CONN_LIVE = 1;
+    public static final int CONN_WARMING = 2;
+    public static final int CONN_DEAD = 3;
+    public static final int CONN_NOT_LOGGED_IN = 4;
+
+    /** Label status koneksi untuk strip panel ("Terhubung", dst). */
+    public static String connLabel(int conn) {
+        switch (conn) {
+            case CONN_LIVE: return "Terhubung";
+            case CONN_WARMING: return "Menyiapkan…";
+            case CONN_DEAD: return "Mati";
+            case CONN_NOT_LOGGED_IN: return "Belum login";
+            default: return "—";
+        }
+    }
 
     // ---------- Status per panel (kartu hasil) ----------
 
@@ -303,8 +340,11 @@ public final class DiskusiLogic {
      * DiskusiActivity supaya bisa dites (TestV38). "timeout" di
      * sini berarti panel SUDAH dipanaskan tapi tidak menjawab
      * perintah kirim (bukan lagi "proses dimatikan" — itu
-     * "not-ready", dilaporkan hanya sesudah warm-up 20 detik
-     * gagal menghidupkan panel). Jangan diam kalau gagal.
+     * "not-ready", dilaporkan hanya sesudah warm-up gagal
+     * menghidupkan panel). Jangan diam kalau gagal.
+     * v3.12: TIDAK ADA lagi perintah "buka tab X" di pesan
+     * mana pun — ruangan yang harus menghubungkan panelnya
+     * sendiri; COBA LAGI memanaskan ulang + mengirim ulang.
      */
     public static String describeSendResult(String panelName,
             String result) {
@@ -313,16 +353,16 @@ public final class DiskusiLogic {
         }
         if ("no-input".equals(result)) {
             return panelName + ": kotak chat tidak ketemu — mungkin belum "
-                    + "login. Buka tab " + panelName + " dan login dulu.";
+                    + "login. Login dulu, lalu tekan COBA LAGI.";
         }
         if ("no-send".equals(result)) {
             return panelName + ": teks terisi tapi tombol kirim tidak "
-                    + "ketemu — tekan Enter / tombol kirim manual di tab "
-                    + panelName + ".";
+                    + "ketemu — tekan COBA LAGI.";
         }
         if ("not-ready".equals(result)) {
-            return panelName + ": panel tidak bisa dihidupkan otomatis "
-                    + "— buka tab " + panelName + " dulu, lalu coba lagi.";
+            return panelName + ": panel tidak bisa dihidupkan sesudah "
+                    + "pemanasan — tekan COBA LAGI, ruangan akan "
+                    + "memanaskan ulang panel ini.";
         }
         if ("not-landed".equals(result)) {
             // v3.10: tombol kirim terklik / Enter terkirim, TAPI
@@ -335,8 +375,7 @@ public final class DiskusiLogic {
             // "Menjawab", gagal jujur dengan sebab benar.
             return panelName + ": pesan tidak masuk ke chat panel "
                     + "sesudah Enter (" + MAX_SEND_ATTEMPTS + "x coba, "
-                    + "strategi ketik berbeda) — buka tab "
-                    + panelName + " dan kirim manual, lalu coba lagi.";
+                    + "strategi ketik berbeda) — tekan COBA LAGI.";
         }
         if ("type-failed".equals(result)) {
             // v3.11: teks TIDAK MASUK ke editor Lexical — semua
@@ -347,15 +386,13 @@ public final class DiskusiLogic {
             // di komposer.
             return panelName + ": teks tidak masuk ke editor "
                     + "Lexical sesudah " + MAX_SEND_ATTEMPTS + "x coba "
-                    + "— buka tab " + panelName + " dan kirim manual, "
-                    + "lalu coba lagi.";
+                    + "— tekan COBA LAGI.";
         }
         if ("not-focused".equals(result)) {
             // v3.11: WebView panel tidak bisa difokuskan saat
             // mengirim — IME commitText butuh fokus dokumen.
             return panelName + ": panel tidak fokus saat mengirim "
-                    + "— buka tab " + panelName + " dulu, lalu coba "
-                    + "lagi.";
+                    + "— tekan COBA LAGI.";
         }
         if ("timeout".equals(result)) {
             return panelName + ": tidak merespons saat mengirim — coba "
@@ -576,8 +613,7 @@ public final class DiskusiLogic {
     public static String describeReadFailure(String panelName) {
         return panelName + ": jawaban tidak terbaca sesudah "
                 + READ_EMPTY_FAIL_COUNT + "x baca ulang — mungkin DOM "
-                + "halaman berubah atau jawaban belum muncul. Buka tab "
-                + panelName + " untuk melihat jawaban.";
+                + "halaman berubah atau jawaban belum muncul.";
     }
 
     /** v3.10: alasan jujur bila baca jawaban berulang hanya
@@ -591,7 +627,6 @@ public final class DiskusiLogic {
         return panelName + ": AI tidak menjawab — jawaban yang "
                 + "terbaca masih jawaban lama sesudah "
                 + STALE_POLLS_TO_FAIL + "x cek. Pesan kemungkinan "
-                + "tidak masuk ke chat panel. Buka tab " + panelName
-                + " untuk memeriksa, lalu tekan COBA LAGI.";
+                + "tidak masuk ke chat panel. Tekan COBA LAGI.";
     }
 }

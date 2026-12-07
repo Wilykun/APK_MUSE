@@ -159,6 +159,11 @@ public class DiskusiActivity extends Activity {
     /** v3.8: "ready" -> jawab "ready" (kotak input chat terlihat) /
      *  "not-ready" (halaman belum dimuat / belum login). */
     private static final String CMD_READY = "ready";
+    /** v3.12: "stop-relay" -> pemilik rantai menghentikan estafet /
+     *  review yang sedang jalan (STOP bisa ditekan dari panel mana
+     *  pun, bukan hanya dari panel pemilik — dulu toast menyuruh
+     *  buka tab pemilik). */
+    private static final String CMD_STOP_RELAY = "stop-relay";
 
     private static final String EXTRA_TARGET = "target";
     private static final String EXTRA_FROM = "from";
@@ -296,6 +301,70 @@ public class DiskusiActivity extends Activity {
 
     private HashMap<Integer, PanelResult> results =
             new HashMap<Integer, PanelResult>();
+
+    // ---------- Antrean sekuensial antar-panel (v3.12) ----------
+    //
+    // AKAR BUG v3.11 (bukti HP 7 Des ~16:53 WIB): dispatchSend
+    // menembakkan pemanasan SEMUA panel PARALEL — tiap wakePanel
+    // membawa activity panel itu ke depan, jadi panel yang
+    // dibangunkan DULUAN terdorong ke latar oleh panel BERIKUTNYA
+    // sebelum halamannya selesai dimuat (WebView latar dibatasi
+    // CPU + prosesnya bisa dimatikan lagi). Hasilnya: panel
+    // tengah (Hintolgede) tidak pernah siap, 20 detik habis,
+    // gagal "buka tab dulu". Perbaikan: SATU antrean — satu
+    // operasi antar-panel dalam satu waktu, satu panel di depan
+    // sampai siap + terkirim, baru panel berikut. Kirim
+    // mendahului pemanasan yang masih antre (bukan yang sedang
+    // jalan). Semua pemanggil lama (dispatchSend, retryPanel,
+    // runTurn, runSummary, runReview, pollAnswer) masuk lewat
+    // antrean ini — tidak ada lagi ensurePanelReady/sendCommand
+    // langsung dari dua tempat sekaligus.
+    private static final class PanelJob {
+        static final int KIND_WARM = 0;
+        static final int KIND_SEND = 1;
+        final int kind;
+        final int index;
+        final String text;
+        final ResultCallback sendCb;
+        final ReadyCallback warmCb;
+        final int attempt;
+        PanelJob(int kind, int index, String text,
+                ResultCallback sendCb, ReadyCallback warmCb,
+                int attempt) {
+            this.kind = kind;
+            this.index = index;
+            this.text = text;
+            this.sendCb = sendCb;
+            this.warmCb = warmCb;
+            this.attempt = attempt;
+        }
+    }
+
+    private final ArrayList<PanelJob> sendJobs =
+            new ArrayList<PanelJob>();
+    private final ArrayList<PanelJob> warmJobs =
+            new ArrayList<PanelJob>();
+    private boolean queueBusy;
+    /** Index panel yang sedang dikerjakan antrean (-1 = kosong) —
+     *  keep-alive melewati panel ini (jangan ganggu pekerjaan
+     *  yang sedang jalan). */
+    private int queueJobIndex = -1;
+
+    // ---------- Status koneksi panel — strip "PANEL TERHUBUNG"
+    // (v3.12, Ruangan Virtual) ----------
+    private int[] connState = new int[DiskusiLogic.MAX_PANELS];
+    private LinearLayout connRow;
+    /** Pemanasan awal sudah dimulai instance ini (sekali per
+     *  sesi ruangan). */
+    private boolean prewarmStarted;
+    /** Pemilik rantai yang sedang jalan di instance LAIN (-1 =
+     *  tidak ada) — tombol STOP di instance ini menghentikan
+     *  rantai itu dari jauh (CMD_STOP_RELAY). */
+    private int remoteRelayOwner = -1;
+    /** v3.12: Activity tidak punya isResumed() (itu milik
+     *  Fragment) — lacak sendiri untuk keep-alive (hanya jalan
+     *  saat ruangan tampil). */
+    private boolean resumed = false;
 
     /** Poll jawaban per panel (index -> state poll). */
     private static final class PanelPoll {
@@ -562,12 +631,26 @@ public class DiskusiActivity extends Activity {
                 }
             }
         });
+        // v3.12: status koneksi awal untuk strip "PANEL
+        // TERHUBUNG" — panel sendiri sedang dimuat, panel lain
+        // belum diketahui (pre-warm yang menentukan).
+        for (int i = 0; i < profileCount; i++) {
+            connState[i] = i == panelIndex
+                    ? DiskusiLogic.CONN_WARMING
+                    : (!isPanelLoggedIn(i)
+                            ? DiskusiLogic.CONN_NOT_LOGGED_IN
+                            : DiskusiLogic.CONN_UNKNOWN);
+        }
+        rebuildConnStrip();
         refreshTabs();
+        // v3.12: pemanasan awal semua panel (instance 0 saja).
+        schedulePrewarm();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
         if (isFinishing()) return;
         if (checkLock()) return;
         LockStore.touchSession(this);
@@ -585,6 +668,10 @@ public class DiskusiActivity extends Activity {
             return;
         }
         if (tabButtons != null) refreshTabs();
+        // v3.12: strip koneksi ikut tampil segar + keep-alive
+        // jalan lagi (instance 0 saja).
+        rebuildConnStrip();
+        startKeepalive();
         // v3.9: transkrip dibaca segar dari disk tiap kembali ke
         // ruangan (panel lain mungkin menambah jawaban + nama
         // panel mungkin baru diganti).
@@ -596,6 +683,9 @@ public class DiskusiActivity extends Activity {
 
     @Override
     protected void onPause() {
+        resumed = false;
+        // v3.12: keep-alive berhenti saat ruangan tidak tampil.
+        stopKeepalive();
         // v3.8: hentikan guard tema web saat dijeda (hemat baterai;
         // dinyalakan lagi di onResume/apply).
         if (webDarkMode != null) webDarkMode.cancel();
@@ -606,6 +696,7 @@ public class DiskusiActivity extends Activity {
     @Override
     protected void onDestroy() {
         stopRelayInternal();
+        stopKeepalive();
         if (ipcReceiver != null) {
             try {
                 unregisterReceiver(ipcReceiver);
@@ -689,7 +780,11 @@ public class DiskusiActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG);
 
-        // Baris judul: ikon + "RUANGAN DISKUSI" + tombol tutup.
+        // Baris judul: ikon + "RUANGAN VIRTUAL" + tombol tutup.
+        // v3.12: Ruangan Diskusi dipromosikan jadi halaman
+        // "Ruangan Virtual" sendiri (masuk dari beranda) — nama
+        // baru di judul + tombol beranda, kodenya tetap satu
+        // ruangan yang sama (tidak ada dua ruangan berbeda).
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -704,7 +799,7 @@ public class DiskusiActivity extends Activity {
         ic.setLayoutParams(icLp);
         header.addView(ic);
         TextView title = new TextView(this);
-        title.setText("RUANGAN DISKUSI");
+        title.setText("RUANGAN VIRTUAL");
         title.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         title.setTextSize(19);
         title.setTextColor(GREEN);
@@ -734,8 +829,9 @@ public class DiskusiActivity extends Activity {
         root.addView(header);
 
         TextView hint = new TextView(this);
-        hint.setText("Satu pesan ke semua panel — tiap panel menjawab "
-                + "dengan akunnya sendiri. @nama / @semua memilih panel.");
+        hint.setText("Semua panel terhubung otomatis begitu ruangan "
+                + "dibuka — tiap panel menjawab dengan akunnya sendiri. "
+                + "@nama / @semua memilih panel.");
         hint.setTypeface(Typeface.MONOSPACE);
         hint.setTextSize(13);
         hint.setTextColor(MUTED);
@@ -785,6 +881,27 @@ public class DiskusiActivity extends Activity {
         }
         tabScroll.addView(tabRow);
         root.addView(tabScroll);
+
+        // v3.12: strip "PANEL TERHUBUNG" — semua panel terlihat
+        // live dengan statusnya (Terhubung / Menyiapkan… / Mati /
+        // Belum login), diperbarui pemanasan + keep-alive + hasil
+        // kirim. Dipakai rebuildConnStrip() — dipanggil tiap status
+        // koneksi berubah.
+        TextView connLabel = new TextView(this);
+        connLabel.setText("PANEL TERHUBUNG");
+        connLabel.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        connLabel.setTextSize(12);
+        connLabel.setTextColor(GREEN);
+        connLabel.setLetterSpacing(0.06f);
+        connLabel.setPadding(dp(12), dp(2), dp(12), dp(2));
+        root.addView(connLabel);
+        HorizontalScrollView connScroll = new HorizontalScrollView(this);
+        connScroll.setHorizontalScrollBarEnabled(false);
+        connScroll.setPadding(dp(12), 0, dp(12), dp(6));
+        connRow = new LinearLayout(this);
+        connRow.setOrientation(LinearLayout.HORIZONTAL);
+        connScroll.addView(connRow);
+        root.addView(connScroll);
 
         // Wadah WebView panel ini + progress.
         FrameLayout frame = new FrameLayout(this);
@@ -982,7 +1099,28 @@ public class DiskusiActivity extends Activity {
         btnStop.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                stopRelay("Dihentikan manual.");
+                // v3.12: STOP bisa dari panel mana pun — bila
+                // rantai milik instance lain, kirim perintah
+                // berhenti ke pemiliknya (CMD_STOP_RELAY).
+                if (relayState == RELAY_RUNNING) {
+                    stopRelay("Dihentikan manual.");
+                } else if (remoteRelayOwner >= 0) {
+                    sendCommand(remoteRelayOwner, CMD_STOP_RELAY,
+                            null, DiskusiLogic.CMD_TIMEOUT_SEND_MS,
+                            new ResultCallback() {
+                                @Override
+                                public void onResult(String result) {
+                                    Toast.makeText(
+                                            DiskusiActivity.this,
+                                            "Permintaan berhenti "
+                                                    + "dikirim ke panel "
+                                                    + displayName(
+                                                            remoteRelayOwner)
+                                                    + ".",
+                                            Toast.LENGTH_SHORT).show();
+                                }
+                            });
+                }
             }
         });
         modes.addView(btnStop);
@@ -1041,16 +1179,28 @@ public class DiskusiActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 progressBar.setVisibility(View.GONE);
+                // v3.12: halaman panel sendiri selesai dimuat —
+                // panel ini terhubung.
+                setConnState(panelIndex, DiskusiLogic.CONN_LIVE);
                 if (webDarkMode != null) webDarkMode.apply();
             }
 
             @Override
             public boolean onRenderProcessGone(WebView view,
                     RenderProcessGoneDetail detail) {
+                // v3.12: renderer mati — muat ulang WebView panel
+                // INI langsung (login tersimpan di cookie, aman),
+                // bukan menyuruh pengguna buka tab mana pun.
                 Toast.makeText(DiskusiActivity.this,
                         "Panel " + displayName(panelIndex)
-                                + " crash — muat ulang dari tabnya. Login aman.",
+                                + " crash — panel dimuat ulang. "
+                                + "Login aman.",
                         Toast.LENGTH_LONG).show();
+                setConnState(panelIndex, DiskusiLogic.CONN_WARMING);
+                try {
+                    view.reload();
+                } catch (Exception ignored) {
+                }
                 return true;
             }
         });
@@ -1325,6 +1475,15 @@ public class DiskusiActivity extends Activity {
                                 sendResult(seq, from, result);
                             }
                         });
+                    } else if (CMD_STOP_RELAY.equals(cmd)) {
+                        // v3.12: instance lain minta rantai ini
+                        // berhenti (tombol STOP bisa ditekan dari
+                        // panel mana pun — tidak perlu buka tab
+                        // pemilik rantai).
+                        if (relayState == RELAY_RUNNING) {
+                            stopRelay("Dihentikan dari panel "
+                                    + displayName(from) + ".");
+                        }
                     }
                 } else if (ACTION_RES.equals(action)) {
                     if (intent.getIntExtra(EXTRA_FROM, -1) != panelIndex) {
@@ -1355,14 +1514,28 @@ public class DiskusiActivity extends Activity {
                     int mode = intent.getIntExtra(EXTRA_MODE, CHAIN_RELAY);
                     if (running && owner != panelIndex
                             && relayState == RELAY_IDLE) {
+                        // v3.12: rantai jalan di instance lain —
+                        // tombol STOP di instance INI pun bisa
+                        // menghentikannya (CMD_STOP_RELAY). Tidak
+                        // ada lagi perintah "buka tab X".
+                        remoteRelayOwner = owner;
+                        if (btnStop != null) {
+                            btnStop.setVisibility(View.VISIBLE);
+                        }
                         Toast.makeText(DiskusiActivity.this,
                                 (mode == CHAIN_REVIEW ? "Review"
                                         : "Estafet")
                                         + " sedang jalan (dimulai dari panel "
-                                        + displayName(owner) + "). Buka tab "
                                         + displayName(owner)
-                                        + " untuk menghentikan.",
+                                        + ") — tekan STOP untuk "
+                                        + "menghentikan.",
                                 Toast.LENGTH_LONG).show();
+                    } else if (!running) {
+                        remoteRelayOwner = -1;
+                        if (relayState == RELAY_IDLE
+                                && btnStop != null) {
+                            btnStop.setVisibility(View.GONE);
+                        }
                     }
                 }
             }
@@ -1948,19 +2121,88 @@ public class DiskusiActivity extends Activity {
      *  v3.11: ulang "not-landed"/"type-failed" pindah KE DALAM
      *  proses panel (finishOwnAttempt, strategi ketik berbeda
      *  tiap ulang); ruangan hanya mengulang "timeout" IPC. */
+    /** v3.12: antrean sekuensial — semua kirim/pemanasan
+     *  antar-panel masuk lewat sini (lihat PanelJob di atas).
+     *  sendToPanel HANYA mengantre; pekerja antrean (runQueue)
+     *  menjalankan SATU pekerjaan dalam satu waktu. Pemanggil
+     *  lama (dispatchSend, retryPanel, runTurn, runSummary)
+     *  tidak berubah — mereka tetap memanggil sendToPanel. */
     private void sendToPanel(final int index, final String text,
             final ResultCallback onResult) {
-        sendToPanelAttempt(index, text, onResult, 1);
+        sendJobs.add(new PanelJob(PanelJob.KIND_SEND, index, text,
+                onResult, null, 1));
+        runQueue();
     }
 
-    private void sendToPanelAttempt(final int index, final String text,
-            final ResultCallback onResult, final int attempt) {
+    /** v3.12: antrekan pemanasan satu panel (dipakai pre-warm,
+     *  keep-alive, review, poll jawaban, estafet) — dikerjakan
+     *  pekerja antrean yang sama, sekuensial dengan kirim. */
+    private void enqueueWarmJob(final int index,
+            final ReadyCallback cb) {
+        warmJobs.add(new PanelJob(PanelJob.KIND_WARM, index, null,
+                null, cb, 0));
+        runQueue();
+    }
+
+    /** Pekerja antrean: kirim didahulukan atas pemanasan yang
+     *  masih antre (bukan yang sedang jalan). */
+    private void runQueue() {
+        if (queueBusy) return;
+        PanelJob job = null;
+        if (!sendJobs.isEmpty()) {
+            job = sendJobs.remove(0);
+        } else if (!warmJobs.isEmpty()) {
+            job = warmJobs.remove(0);
+        }
+        if (job == null) return;
+        queueBusy = true;
+        queueJobIndex = job.index;
+        if (job.kind == PanelJob.KIND_SEND) {
+            executeSendJob(job);
+        } else {
+            executeWarmJob(job);
+        }
+    }
+
+    /** Satu pekerjaan selesai — lanjutkan antrean. */
+    private void finishJob() {
+        queueBusy = false;
+        queueJobIndex = -1;
+        runQueue();
+    }
+
+    /** Kerjakan satu pekerjaan pemanasan: ensurePanelReady +
+     *  laporkan ke pemanggil + perbarui strip koneksi. */
+    private void executeWarmJob(final PanelJob job) {
+        setConnState(job.index, DiskusiLogic.CONN_WARMING);
+        ensurePanelReady(job.index, new ReadyCallback() {
+            @Override
+            public void onReady(boolean ready) {
+                setConnState(job.index, ready
+                        ? DiskusiLogic.CONN_LIVE
+                        : DiskusiLogic.CONN_DEAD);
+                if (job.warmCb != null) job.warmCb.onReady(ready);
+                finishJob();
+            }
+        });
+    }
+
+    /** Kerjakan satu pekerjaan kirim (dulu sendToPanelAttempt).
+     *  v3.12: panel sendiri HARUS di depan dulu (IME commitText
+     *  butuh WebView fokus); panel lain dipanaskan dulu. Ruangan
+     *  dibawa kembali ke depan HANYA bila antrean sudah kosong
+     *  sesudah pekerjaan ini (finishSendJob) — pekerjaan berikut
+     *  (bila ada) mengatur sendiri siapa yang di depan, jadi
+     *  tidak ada kedipan pulang-pergi antar panel. */
+    private void executeSendJob(final PanelJob job) {
+        final int index = job.index;
+        final String text = job.text;
         if (index == panelIndex) {
+            bringSelfToFront();
             sendToOwnPanel(text, new ResultCallback() {
                 @Override
                 public void onResult(String result) {
-                    maybeRetrySend(index, text, onResult, attempt,
-                            result);
+                    maybeRetrySend(job, result);
                 }
             });
             return;
@@ -1968,18 +2210,19 @@ public class DiskusiActivity extends Activity {
         final PanelResult r = resultFor(index);
         r.status = DiskusiLogic.STATUS_PREPARING;
         rebuildResultsStrip();
+        setConnState(index, DiskusiLogic.CONN_WARMING);
         ensurePanelReady(index, new ReadyCallback() {
             @Override
             public void onReady(boolean ready) {
                 if (!ready) {
-                    onResult.onResult("not-ready");
+                    setConnState(index, DiskusiLogic.CONN_DEAD);
+                    finishSendJob(job, "not-ready");
                     return;
                 }
+                setConnState(index, DiskusiLogic.CONN_LIVE);
                 // v3.11 (R5): JANGAN bawa ruangan ke depan di sini —
                 // panel harus tetap di depan + FOKUS selama kirim
                 // berjalan (IME commitText butuh fokus dokumen).
-                // Ruangan dibawa kembali ke depan SESUDAH kirim
-                // selesai (di callback sendCommand di bawah).
                 PanelResult pr = resultFor(index);
                 pr.status = DiskusiLogic.STATUS_SENDING;
                 rebuildResultsStrip();
@@ -1988,17 +2231,28 @@ public class DiskusiActivity extends Activity {
                         new ResultCallback() {
                             @Override
                             public void onResult(String result) {
-                                // v3.11 (R5): kirim SELESAI — baru
-                                // sekarang ruangan kembali ke depan.
-                                // Panel sempat di depan + fokus selama
-                                // kirim (warm-up membangunkannya).
-                                bringSelfToFront();
-                                maybeRetrySend(index, text, onResult,
-                                        attempt, result);
+                                maybeRetrySend(job, result);
                             }
                         });
             }
         });
+    }
+
+    /** Hasil akhir satu pekerjaan kirim: perbarui strip koneksi,
+     *  laporkan ke pemanggil, bawa ruangan ke depan bila antrean
+     *  sudah kosong, lalu lanjutkan antrean. */
+    private void finishSendJob(PanelJob job, String result) {
+        if ("ok".equals(result) || "ok-enter".equals(result)) {
+            setConnState(job.index, DiskusiLogic.CONN_LIVE);
+        } else if ("not-ready".equals(result)
+                || "timeout".equals(result)) {
+            setConnState(job.index, DiskusiLogic.CONN_DEAD);
+        }
+        if (job.sendCb != null) job.sendCb.onResult(result);
+        if (sendJobs.isEmpty() && warmJobs.isEmpty()) {
+            bringSelfToFront();
+        }
+        finishJob();
     }
 
     /** v3.10: "timeout" = kirim belum terbukti — ulangi (maks
@@ -2008,22 +2262,25 @@ public class DiskusiActivity extends Activity {
      *  sini — panel SUDAH mengulang 3x sendiri di dalam prosesnya
      *  (finishOwnAttempt) dengan STRATEGI KETIK BERBEDA tiap
      *  ulang (IME -> execCommand/setter -> paste). Mengulang lagi
-     *  dari ruangan hanya mengulang cara yang sudah gagal. */
-    private void maybeRetrySend(final int index, final String text,
-            final ResultCallback onResult, final int attempt,
-            String result) {
+     *  dari ruangan hanya mengulang cara yang sudah gagal.
+     *  v3.12: ulang memakai pekerjaan yang sama (slot antrean
+     *  tetap milik pekerjaan ini — tidak antre ulang dari
+     *  belakang). */
+    private void maybeRetrySend(final PanelJob job, String result) {
         if ("timeout".equals(result)
-                && attempt < DiskusiLogic.MAX_SEND_ATTEMPTS) {
+                && job.attempt < DiskusiLogic.MAX_SEND_ATTEMPTS) {
+            final PanelJob retry = new PanelJob(PanelJob.KIND_SEND,
+                    job.index, job.text, job.sendCb, null,
+                    job.attempt + 1);
             warmupHandler.postDelayed(new Runnable() {
                 @Override
                 public void run() {
-                    sendToPanelAttempt(index, text, onResult,
-                            attempt + 1);
+                    executeSendJob(retry);
                 }
             }, DiskusiLogic.WARMUP_POLL_MS);
             return;
         }
-        onResult.onResult(result);
+        finishSendJob(job, result);
     }
 
     /** v3.8: pastikan panel [index] hidup + siap dikirimi SEBELUM
@@ -2086,27 +2343,42 @@ public class DiskusiActivity extends Activity {
      *  deadline. CATATAN JUJUR: membangunkan panel MEMANG membawa
      *  activity-nya ke depan sebentar (Android tidak bisa membuka
      *  Activity di latar); sesudah siap, ruangan asal dibawa kembali
-     *  ke depan (bringSelfToFront di sendToPanel). Bila proses panel
+     *  ke depan (bringSelfToFront di finishSendJob). Bila proses panel
      *  sudah hidup, ping langsung berbalas dan TIDAK ADA kedipan
      *  sama sekali. */
     private void wakePanel(final int index, final long deadline,
             final ReadyCallback cb) {
+        if (!startPanelActivity(index)) {
+            cb.onReady(false);
+            return;
+        }
+        pollPingUntilReady(index, deadline, cb, 1,
+                System.currentTimeMillis());
+    }
+
+    /** v3.12: satu-satunya tempat startActivity panel (dipakai
+     *  wakePanel + re-wake) — false bila peluncuran gagal. */
+    private boolean startPanelActivity(int index) {
         try {
             Intent it = new Intent(this, activityClassFor(index));
             it.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
                     | Intent.FLAG_ACTIVITY_NO_ANIMATION);
             startActivity(it);
+            return true;
         } catch (Exception e) {
-            cb.onReady(false);
-            return;
+            return false;
         }
-        pollPingUntilReady(index, deadline, cb);
     }
 
     /** v3.8: poll ping sampai "pong" (proses hidup) lalu cek siap;
-     *  bila deadline lewat -> gagal. */
+     *  bila deadline lewat -> gagal.
+     *  v3.12: bila sesudah WARMUP_REWAKE_AFTER_MS belum ada "pong"
+     *  sama sekali, startActivity dikeluarkan LAGI (maks
+     *  MAX_WAKE_ATTEMPTS) — peluncuran pertama bisa hilang saat
+     *  sistem sibuk. */
     private void pollPingUntilReady(final int index,
-            final long deadline, final ReadyCallback cb) {
+            final long deadline, final ReadyCallback cb,
+            final int wakeAttempts, final long wakeStartMs) {
         sendCommand(index, CMD_PING, null,
                 DiskusiLogic.WARMUP_PING_TIMEOUT_MS,
                 new ResultCallback() {
@@ -2116,14 +2388,33 @@ public class DiskusiActivity extends Activity {
                             checkPanelReady(index, deadline, cb);
                             return;
                         }
-                        if (System.currentTimeMillis() >= deadline) {
+                        long now = System.currentTimeMillis();
+                        if (now >= deadline) {
                             cb.onReady(false);
                             return;
                         }
+                        if (wakeAttempts < DiskusiLogic.MAX_WAKE_ATTEMPTS
+                                && now - wakeStartMs
+                                        >= DiskusiLogic.WARMUP_REWAKE_AFTER_MS) {
+                            startPanelActivity(index);
+                            final int nextAttempts = wakeAttempts + 1;
+                            warmupHandler.postDelayed(new Runnable() {
+                                @Override
+                                public void run() {
+                                    pollPingUntilReady(index, deadline,
+                                            cb, nextAttempts,
+                                            System.currentTimeMillis());
+                                }
+                            }, DiskusiLogic.WARMUP_POLL_MS);
+                            return;
+                        }
+                        final int sameAttempts = wakeAttempts;
+                        final long sameWakeStart = wakeStartMs;
                         warmupHandler.postDelayed(new Runnable() {
                             @Override
                             public void run() {
-                                pollPingUntilReady(index, deadline, cb);
+                                pollPingUntilReady(index, deadline, cb,
+                                        sameAttempts, sameWakeStart);
                             }
                         }, DiskusiLogic.WARMUP_POLL_MS);
                     }
@@ -2140,6 +2431,117 @@ public class DiskusiActivity extends Activity {
             startActivity(it);
         } catch (Exception ignored) {
         }
+    }
+
+    // ---------- Pemanasan awal + keep-alive (v3.12) ----------
+    //
+    // Hanya instance panel 0 (yang launchRoom tinggalkan di atas
+    // = ruangan yang dilihat pengguna) yang memanaskan + menjaga
+    // panel lain. Instance lain TIDAK memanaskan sendiri — bila
+    // pengguna mengirim dari tab itu, kirimnya antre lewat
+    // pekerja antrean instance itu sendiri.
+    private final Runnable prewarmRunnable = new Runnable() {
+        @Override
+        public void run() {
+            startPrewarmIfNeeded();
+        }
+    };
+
+    /** v3.12: jadwalkan pemanasan awal 5 detik sesudah ruangan
+     *  dibuka — memberi waktu peluncuran dingin launchRoom
+     *  (semua proses panel baru mulai) selesai dulu, supaya
+     *  ping pertama tidak langsung timeout + wake berulang yang
+     *  tidak perlu. */
+    private void schedulePrewarm() {
+        if (panelIndex != 0) return;
+        warmupHandler.removeCallbacks(prewarmRunnable);
+        warmupHandler.postDelayed(prewarmRunnable, 5000L);
+    }
+
+    /** v3.12: pemanasan awal — panaskan semua panel lain yang
+     *  LOGIN, satu per satu lewat antrean (tidak paralel — lihat
+     *  PanelJob). Dipanggil sekali per sesi instance ini; kirim
+     *  pengguna mendahului pemanasan yang masih antre. */
+    private void startPrewarmIfNeeded() {
+        if (panelIndex != 0 || prewarmStarted) return;
+        prewarmStarted = true;
+        for (int i = 0; i < profileCount; i++) {
+            if (i == panelIndex) continue;
+            if (!isPanelLoggedIn(i)) {
+                setConnState(i, DiskusiLogic.CONN_NOT_LOGGED_IN);
+                continue;
+            }
+            final int index = i;
+            setConnState(index, DiskusiLogic.CONN_WARMING);
+            enqueueWarmJob(index, new ReadyCallback() {
+                @Override
+                public void onReady(boolean ready) {
+                    setConnState(index, ready
+                            ? DiskusiLogic.CONN_LIVE
+                            : DiskusiLogic.CONN_DEAD);
+                }
+            });
+        }
+        rebuildConnStrip();
+    }
+
+    /** v3.12: satu putaran keep-alive — ping semua panel lain
+     *  yang login; yang tidak menjawab dipanaskan ulang lewat
+     *  antrean. Hanya jalan bila instance ini sedang tampil
+     *  (isResumed) — bila tidak, lewati putaran ini. Panel yang
+     *  sedang dikerjakan antrean dilewati (jangan ganggu). */
+    private void keepaliveTick() {
+        if (panelIndex != 0 || !resumed) return;
+        for (int i = 0; i < profileCount; i++) {
+            if (i == panelIndex || !isPanelLoggedIn(i)) continue;
+            if (i == queueJobIndex) continue;
+            final int index = i;
+            sendCommand(index, CMD_PING, null,
+                    DiskusiLogic.WARMUP_PING_TIMEOUT_MS,
+                    new ResultCallback() {
+                        @Override
+                        public void onResult(String result) {
+                            if (!resumed) return;
+                            if ("pong".equals(result)) {
+                                setConnState(index,
+                                        DiskusiLogic.CONN_LIVE);
+                            } else {
+                                setConnState(index,
+                                        DiskusiLogic.CONN_DEAD);
+                                enqueueWarmJob(index,
+                                        new ReadyCallback() {
+                                            @Override
+                                            public void onReady(
+                                                    boolean ready) {
+                                                setConnState(index, ready
+                                                        ? DiskusiLogic.CONN_LIVE
+                                                        : DiskusiLogic.CONN_DEAD);
+                                            }
+                                        });
+                            }
+                        }
+                    });
+        }
+    }
+
+    private final Runnable keepaliveRunnable = new Runnable() {
+        @Override
+        public void run() {
+            keepaliveTick();
+            warmupHandler.postDelayed(this, DiskusiLogic.KEEPALIVE_MS);
+        }
+    };
+
+    private void startKeepalive() {
+        if (panelIndex != 0) return;
+        warmupHandler.removeCallbacks(keepaliveRunnable);
+        warmupHandler.postDelayed(keepaliveRunnable,
+                DiskusiLogic.KEEPALIVE_MS);
+    }
+
+    private void stopKeepalive() {
+        warmupHandler.removeCallbacks(keepaliveRunnable);
+        warmupHandler.removeCallbacks(prewarmRunnable);
     }
 
     /** Baca pesan asisten terakhir dari panel [index]. null = panel
@@ -2196,6 +2598,81 @@ public class DiskusiActivity extends Activity {
             resultsScroll.setVisibility(View.VISIBLE);
         }
         rebuildResultsStrip();
+    }
+
+    /** v3.12: gambar ulang strip "PANEL TERHUBUNG" dari
+     *  connState[] — satu pil per panel: titik warna + nama +
+     *  status (Terhubung / Menyiapkan… / Mati / Belum login).
+     *  Warna ikut status, teks ikut tema (TEXT/MUTED). */
+    private void rebuildConnStrip() {
+        if (connRow == null) return;
+        connRow.removeAllViews();
+        for (int i = 0; i < profileCount; i++) {
+            final int index = i;
+            int conn = connState[i];
+            LinearLayout pill = new LinearLayout(this);
+            pill.setOrientation(LinearLayout.HORIZONTAL);
+            pill.setGravity(Gravity.CENTER_VERTICAL);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(CARD2);
+            bg.setStroke(dp(1), BORDER);
+            bg.setCornerRadius(dp(16));
+            pill.setBackground(bg);
+            pill.setPadding(dp(10), dp(6), dp(10), dp(6));
+            LinearLayout.LayoutParams lp =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) lp.setMargins(dp(6), 0, 0, 0);
+            pill.setLayoutParams(lp);
+            pill.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    switchToPanel(index);
+                }
+            });
+            View dot = new View(this);
+            GradientDrawable dotBg = new GradientDrawable();
+            dotBg.setShape(GradientDrawable.OVAL);
+            dotBg.setColor(connColor(conn));
+            dot.setBackground(dotBg);
+            LinearLayout.LayoutParams dotLp =
+                    new LinearLayout.LayoutParams(dp(10), dp(10));
+            dotLp.setMargins(0, 0, dp(6), 0);
+            dot.setLayoutParams(dotLp);
+            pill.addView(dot);
+            TextView t = new TextView(this);
+            t.setText(displayName(i) + " • "
+                    + DiskusiLogic.connLabel(conn));
+            t.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            t.setTextSize(13);
+            t.setTextColor(conn == DiskusiLogic.CONN_DEAD
+                    ? RED : TEXT);
+            t.setSingleLine(true);
+            pill.addView(t);
+            connRow.addView(pill);
+        }
+    }
+
+    /** Warna titik status koneksi (ikut status, bukan tema). */
+    private int connColor(int conn) {
+        switch (conn) {
+            case DiskusiLogic.CONN_LIVE: return GREEN;
+            case DiskusiLogic.CONN_WARMING: return AMBER;
+            case DiskusiLogic.CONN_DEAD: return RED;
+            case DiskusiLogic.CONN_NOT_LOGGED_IN: return MUTED;
+            default: return MUTED;
+        }
+    }
+
+    /** v3.12: ubah status koneksi satu panel + gambar ulang
+     *  strip (bila berubah). */
+    private void setConnState(int index, int conn) {
+        if (index < 0 || index >= connState.length) return;
+        if (connState[index] != conn) {
+            connState[index] = conn;
+            rebuildConnStrip();
+        }
     }
 
     private void rebuildResultsStrip() {
@@ -2606,8 +3083,8 @@ public class DiskusiActivity extends Activity {
         }
         if (filtered.length == 0) {
             Toast.makeText(this,
-                    "Semua panel yang dipilih belum login — buka tab "
-                            + "panel dan login dulu.",
+                    "Semua panel yang dipilih belum login — "
+                            + "login dulu, lalu coba lagi.",
                     Toast.LENGTH_LONG).show();
             return;
         }
@@ -2781,9 +3258,12 @@ public class DiskusiActivity extends Activity {
                     // PEMANASAN sekali (bukan gagal diam-diam):
                     // bila panel hidup lagi, lanjut poll di tick
                     // berikut (jawaban masih ada di riwayat chat).
+                    // v3.12: pemanasan lewat antrean (bukan langsung)
+                    // supaya tidak balapan dengan kirim/pemanasan
+                    // lain yang sedang jalan.
                     if (!poll.warmupTried) {
                         poll.warmupTried = true;
-                        ensurePanelReady(index, new ReadyCallback() {
+                        enqueueWarmJob(index, new ReadyCallback() {
                             @Override
                             public void onReady(boolean ready) {
                                 if (!poll.active) return;
@@ -3014,14 +3494,14 @@ public class DiskusiActivity extends Activity {
         if (!isPanelLoggedIn(source)) {
             Toast.makeText(DiskusiActivity.this,
                     "Panel " + displayName(source) + " belum login — "
-                            + "buka tab " + displayName(source)
-                            + " dan login dulu.",
+                            + "login dulu, lalu coba lagi.",
                     Toast.LENGTH_LONG).show();
             return;
         }
         // v3.8: panaskan panel sumber dulu (prosesnya mungkin mati),
         // lalu baca jawabannya — dengan ulangan bila belum ada.
-        ensurePanelReady(source, new ReadyCallback() {
+        // v3.12: pemanasan lewat antrean (bukan langsung).
+        enqueueWarmJob(source, new ReadyCallback() {
             @Override
             public void onReady(boolean ready) {
                 if (!ready) {
@@ -3029,8 +3509,8 @@ public class DiskusiActivity extends Activity {
                             "Tidak bisa membaca jawaban "
                                     + displayName(source)
                                     + " — panel tidak bisa dihidupkan. "
-                                    + "Buka tab " + displayName(source)
-                                    + " dulu, lalu coba lagi.",
+                                    + "Coba lagi — ruangan akan "
+                                    + "memanaskan ulang panel ini.",
                             Toast.LENGTH_LONG).show();
                     return;
                 }
@@ -3482,7 +3962,7 @@ public class DiskusiActivity extends Activity {
                 if (baseline == null) {
                     if (!relayWarmupTried) {
                         relayWarmupTried = true;
-                        ensurePanelReady(targetIndex,
+                        enqueueWarmJob(targetIndex,
                                 new ReadyCallback() {
                                     @Override
                                     public void onReady(boolean ready) {
@@ -3501,10 +3981,9 @@ public class DiskusiActivity extends Activity {
                                                     + "): panel tidak "
                                                     + "merespons dan tidak "
                                                     + "bisa dihidupkan. "
-                                                    + "Buka tab "
-                                                    + targetName
-                                                    + " lalu ulangi "
-                                                    + chainName() + ".");
+                                                    + "Coba lagi — ruangan "
+                                                    + "akan memanaskan ulang "
+                                                    + "panel ini.");
                                         }
                                     }
                                 });
@@ -3514,9 +3993,9 @@ public class DiskusiActivity extends Activity {
                             + (relayTurnIndex + 1) + " ("
                             + targetName + "): panel tidak "
                             + "merespons — mungkin prosesnya "
-                            + "dimatikan sistem. Buka tab "
-                            + targetName
-                            + " lalu ulangi " + chainName() + ".");
+                            + "dimatikan sistem. Coba lagi — "
+                            + "ruangan akan memanaskan ulang "
+                            + "panel ini.");
                     return;
                 }
                 relayBaseline = baseline;
@@ -3566,9 +4045,10 @@ public class DiskusiActivity extends Activity {
                 if (text == null) {
                     // v3.8: panel hilang di tengah giliran — coba
                     // PEMANASAN sekali sebelum menghentikan estafet.
+                    // v3.12: pemanasan lewat antrean (bukan langsung).
                     if (!relayWarmupTried) {
                         relayWarmupTried = true;
-                        ensurePanelReady(targetIndex,
+                        enqueueWarmJob(targetIndex,
                                 new ReadyCallback() {
                                     @Override
                                     public void onReady(boolean ready) {
@@ -3595,9 +4075,9 @@ public class DiskusiActivity extends Activity {
                     finishRelay(chainName() + " BERHENTI di giliran "
                             + (relayTurnIndex + 1) + " (" + targetName
                             + "): panel tidak merespons — mungkin "
-                            + "prosesnya dimatikan sistem. Buka tab "
-                            + targetName + " lalu ulangi "
-                            + chainName() + ".");
+                            + "prosesnya dimatikan sistem. Coba lagi — "
+                            + "ruangan akan memanaskan ulang "
+                            + "panel ini.");
                     return;
                 }
                 final String snapshot = text;
@@ -3624,9 +4104,8 @@ public class DiskusiActivity extends Activity {
                                         + "terbaca sesudah "
                                         + DiskusiLogic.READ_EMPTY_FAIL_COUNT
                                         + "x baca ulang — mungkin DOM "
-                                        + "halaman berubah. Buka tab "
-                                        + targetName
-                                        + " untuk melihat jawaban.");
+                                        + "halaman berubah. Tekan "
+                                        + "COBA LAGI.");
                             } else {
                                 relayHandler.postDelayed(self,
                                         DiskusiLogic.POLL_MS);
