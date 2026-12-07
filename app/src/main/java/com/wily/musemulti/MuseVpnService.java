@@ -65,6 +65,21 @@ import java.util.Locale;
  *    tiap percobaan dibatasi 45 detik sampai CONNECTED; gagal ->
  *    tandai mati (VpnStore, TTL 1 jam) -> server berikut (maks 5).
  *    Semua gagal -> state FAILED + pesan jujur.
+ *  - Failover CEPAT v3.6 (pelajaran dari verdict HP 7 Des 2026 —
+ *    server top-score mati "No route to host" tapi diulang terus
+ *    45 detik): (1) PRE-FLIGHT — sebelum OpenVPN dijalankan, TCP
+ *    connect biasa ke IP:port server (timeout 3 detik); gagal =
+ *    server dilewati tanpa menjalankan OpenVPN. (2) buildConfig
+ *    menambah "connect-retry-max 1" (manual OpenVPN: default
+ *    unlimited) supaya OpenVPN keluar sendiri begitu satu percobaan
+ *    gagal, bukan mengulang server yang sama selamanya. (3)
+ *    Deteksi kegagalan keras dari management interface (STATE
+ *    RECONNECTING / LOG "No route to host", "Connection refused",
+ *    "Network is unreachable", "connection failed") — percobaan
+ *    dibatalkan dalam ~1 detik. Nomor percobaan (attemptIndex /
+ *    attemptTotal) + catatan (attemptNote) dibaca VpnActivity
+ *    supaya UI menampilkan "Server N/M" dan "Server 1 gagal, coba
+ *    server 2…".
  *
  * KEJUJURAN / KEAMANAN:
  *  - VPN ini SYSTEM-WIDE (semua trafik HP lewat server VPN), BEDA
@@ -112,6 +127,13 @@ public class MuseVpnService extends VpnService {
     public static volatile String lastError = "";
     /** Ekor log openvpn (maks 15 baris, dipisah \n). */
     public static volatile String logTail = "";
+    /** Percobaan failover berjalan (v3.6, 1-based; 0 = belum ada). */
+    public static volatile int attemptIndex = 0;
+    /** Jumlah kandidat failover untuk koneksi ini (v3.6). */
+    public static volatile int attemptTotal = 0;
+    /** Catatan percobaan terakhir untuk UI (v3.6), mis. "Server 1
+     *  gagal (tidak terjangkau) — coba server 2…". */
+    public static volatile String attemptNote = "";
 
     private static final String CHANNEL_ID = "muse_vpn";
     private static final int NOTIF_ID = 1;
@@ -119,6 +141,10 @@ public class MuseVpnService extends VpnService {
     private volatile boolean stopRequested = false;
     private volatile boolean workerRunning = false;
     private Thread workerThread;
+    /** Kegagalan keras terdeteksi dari management interface (v3.6)
+     *  — percobaan berjalan dibatalkan segera, bukan menunggu
+     *  timeout 45 detik. */
+    private volatile boolean hardFailSeen = false;
 
     private Process openvpnProcess;
     private ParcelFileDescriptor tunPfd;
@@ -374,10 +400,36 @@ public class MuseVpnService extends VpnService {
             finishWorker();
             return;
         }
-        for (VpnGateApi.Server s : candidates) {
+        attemptTotal = candidates.size();
+        attemptIndex = 0;
+        attemptNote = "";
+        for (int ci = 0; ci < candidates.size(); ci++) {
+            VpnGateApi.Server s = candidates.get(ci);
             if (stopRequested) break;
+            attemptIndex = ci + 1;
             currentHost = s.hostName;
             VpnStore.setLastServer(this, s.hostName);
+            // v3.6 PRE-FLIGHT: TCP connect biasa ke IP:port server
+            // (timeout 3 detik) SEBELUM OpenVPN dijalankan. Server
+            // mati ("No route to host" di verdict HP 7 Des 2026)
+            // dilewati dalam hitungan detik, bukan 45 detik.
+            // Server UDP tidak bisa dites begini (tanpa handshake)
+            // — pre-flight dilewati, mengandalkan timeout percobaan.
+            if (s.tcp) {
+                int port = VpnGateApi.parseRemotePort(s.configText);
+                if (port > 0 && !VpnGateApi.isReachable(s.ip, port,
+                        VpnGateApi.PREFLIGHT_TIMEOUT_MS)) {
+                    String note = "Server " + attemptIndex + "/"
+                            + attemptTotal + " " + s.hostName
+                            + " tidak terjangkau (" + s.ip + ":"
+                            + port + ") — coba server berikut…";
+                    attemptNote = note;
+                    appendLog("Pre-flight: " + note);
+                    VpnStore.markDead(this, s.hostName);
+                    setState(STATE_CONNECTING, note);
+                    continue;
+                }
+            }
             setState(STATE_CONNECTING,
                     "Menghubungkan ke " + s.hostName + " (" + country
                             + ")…");
@@ -388,10 +440,16 @@ public class MuseVpnService extends VpnService {
                 if (stopRequested) break;
                 // Proses mati sendiri -> failover ke server berikut.
                 appendLog("OpenVPN berhenti sendiri — failover.");
+                attemptNote = "Server " + attemptIndex + "/"
+                        + attemptTotal + " putus sendiri — coba server "
+                        + "berikut…";
                 VpnStore.markDead(this, s.hostName);
                 closeTun();
                 continue;
             }
+            attemptNote = "Server " + attemptIndex + "/"
+                    + attemptTotal + " " + s.hostName
+                    + " gagal — coba server berikut…";
             VpnStore.markDead(this, s.hostName);
             closeTun();
         }
@@ -462,7 +520,7 @@ public class MuseVpnService extends VpnService {
             c.setConnectTimeout(30000);
             c.setReadTimeout(60000);
             c.setRequestProperty("User-Agent",
-                    "Mozilla/5.0 (Linux; Android 13) MuseMulti/3.5");
+                    "Mozilla/5.0 (Linux; Android 13) MuseMulti/3.6");
             c.setInstanceFollowRedirects(true);
             if (c.getResponseCode() != 200) return null;
             InputStream in = c.getInputStream();
@@ -482,9 +540,14 @@ public class MuseVpnService extends VpnService {
     }
 
     // ---------- Satu percobaan koneksi ----------
+    // v3.6: hardFailSeen direset di awal; bila management interface
+    // melaporkan kegagalan keras (RECONNECTING / "No route to host"
+    // dst), percobaan dibatalkan segera — tidak menunggu timeout
+    // 45 detik.
 
     private boolean connectAttempt(VpnGateApi.Server server) {
         resetTunConfig();
+        hardFailSeen = false;
         String binary = nativeBinaryPath(this);
         if (binary.isEmpty()) {
             lastError = "Binary OpenVPN tidak ada di HP ini "
@@ -543,11 +606,18 @@ public class MuseVpnService extends VpnService {
         mgmtRunning = true;
         Thread mt = new Thread(mgmtRunnable, "MuseVpnMgmt");
         mt.start();
-        // Tunggu CONNECTED / proses keluar / timeout.
+        // Tunggu CONNECTED / proses keluar / timeout / kegagalan
+        // keras (v3.6: batal cepat, bukan 45 detik).
         long deadline = System.currentTimeMillis() + CONNECT_TIMEOUT_MS;
         while (!stopRequested
                 && System.currentTimeMillis() < deadline) {
             if (state == STATE_CONNECTED) return true;
+            if (hardFailSeen) {
+                lastError = "Server gagal konek (jaringan menolak) "
+                        + "— pindah ke server berikut.";
+                destroyProcess();
+                return false;
+            }
             try {
                 openvpnProcess.exitValue();
                 lastError = "OpenVPN berhenti sebelum terhubung. "
@@ -697,6 +767,13 @@ public class MuseVpnService extends VpnService {
                     setState(STATE_CONNECTED,
                             "Terhubung — " + currentHost);
                 } else {
+                    // v3.6: RECONNECTING = satu percobaan gagal dan
+                    // OpenVPN mau mengulang server yang SAMA — jangan
+                    // tunggu: batalkan percobaan ini, failover ke
+                    // server berikut.
+                    if ("RECONNECTING".equals(name)) {
+                        hardFailSeen = true;
+                    }
                     setState(STATE_CONNECTING, "OpenVPN: " + name);
                 }
             }
@@ -710,6 +787,11 @@ public class MuseVpnService extends VpnService {
             if (msg.contains("Exiting due to fatal error")) {
                 lastError = msg;
             }
+            // v3.6: kegagalan jaringan keras — batalkan percobaan
+            // ini segera (failover), bukan menunggu timeout.
+            if (isHardFailureMessage(msg)) {
+                hardFailSeen = true;
+            }
             return;
         }
         if ("PASSWORD".equals(cmd)) {
@@ -717,6 +799,21 @@ public class MuseVpnService extends VpnService {
             return;
         }
         // PROXY / PK_SIGN / INFOMSG / ACC: diabaikan.
+    }
+
+    /** True bila pesan log OpenVPN menandakan kegagalan jaringan
+     *  keras (server mati / diblokir) — v3.6. Dipakai processMgmtLine
+     *  untuk membatalkan percobaan segera. Murni (tanpa Android)
+     *  supaya bisa dites standalone. */
+    public static boolean isHardFailureMessage(String msg) {
+        if (msg == null) return false;
+        String m = msg.toLowerCase(java.util.Locale.US);
+        return m.contains("no route to host")
+                || m.contains("connection refused")
+                || m.contains("network is unreachable")
+                || m.contains("connection failed")
+                || m.contains("connection timed out")
+                || m.contains("connection reset");
     }
 
     private boolean waitingForRelease = false;

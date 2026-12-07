@@ -37,8 +37,35 @@ package com.wily.musemulti;
  *  - TIDAK ADA server bawaan / hardcode — daftar SELALU dari API
  *    live. Server yang sehat: score>0 && ping>0 && config ada.
  *  - Server relawan = LOTRE: banyak yang mati/penuh/lemot. Urutan
- *    coba: TCP dulu (UDP sering diblokir), score desc; failover
- *    otomatis ke server berikutnya (lihat pickFailoverCandidates).
+ *    coba (v3.6): TCP dulu (UDP sering diblokir), lalu uptime>0 dulu
+ *    (server tanpa uptime — "—" di UI — sering baru/mati; ini
+ *    pelajaran dari verdict HP 7 Des 2026: server top-score dengan
+ *    Uptime "—" ternyata mati "No route to host"), lalu score desc,
+ *    lalu ping kecil dulu. Failover otomatis ke server berikutnya
+ *    (lihat pickFailoverCandidates).
+ *  - UDP (v3.6, riset 7 Des 2026): OpenVPN sendiri default-nya UDP
+ *    (lebih cepat, tanpa handshake) dan VPNGate menyediakan config
+ *    UDP per server di situsnya — TAPI API /api/iphone/ HANYA
+ *    mengirim config TCP (contoh live: "proto tcp", "remote
+ *    219.100.37.211 443"). Jadi aplikasi memakai TCP dari API (port
+ *    443 menembus firewall paling andal); server UDP tetap ada di
+ *    pool failover bila config-nya UDP, tapi TCP dicoba dulu karena
+ *    server TCP yang mati terdeteksi CEPAT (pre-flight + error
+ *    langsung), sementara server UDP yang mati hanya ketahuan lewat
+ *    timeout.
+ *  - Pre-flight (v3.6): sebelum OpenVPN dijalankan, aplikasi
+ *    mencoba TCP connect biasa ke IP:port server (timeout 3 detik).
+ *    Gagal = server dilewati TANPA menjalankan OpenVPN — ini yang
+ *    menangkap "No route to host" dalam hitungan detik, bukan 45
+ *    detik.
+ *  - connect-retry-max (v3.6): OpenVPN default mengulang server
+ *    yang sama TANPA BATAS (manual OpenVPN 2.5: connect-retry-max
+ *    default unlimited; connect-retry 5 detik, berlipat sesudah 5
+ *    kali) — itu sebabnya log HP 7 Des 2026 mengulang server mati
+ *    yang sama berkali-kali. buildConfig kini menambah
+ *    "connect-retry-max 1" (coba tiap remote tepat sekali) supaya
+ *    OpenVPN keluar sendiri begitu percobaan gagal dan aplikasi
+ *    langsung failover ke server berikut.
  *  - Base64 decoder ditulis manual (murni Java) supaya kelas ini
  *    tetap bisa dites standalone dengan javac biasa — java.util.Base64
  *    baru ada API 26, android.util.Base64 tidak ada di JDK.
@@ -51,6 +78,9 @@ public final class VpnGateApi {
 
     /** API daftar server VPNGate (publik, tanpa key). */
     public static final String API_URL = "https://www.vpngate.net/api/iphone/";
+
+    /** Timeout pre-flight TCP connect per server (ms) — v3.6. */
+    public static final int PREFLIGHT_TIMEOUT_MS = 3000;
 
     /** Kredensial standar server VPNGate (dokumen resmi mereka). */
     public static final String VPN_USER = "vpn";
@@ -160,8 +190,9 @@ public final class VpnGateApi {
         return "";
     }
 
-    /** Server sehat satu negara, terurut: TCP dulu, lalu score desc,
-     *  lalu ping kecil dulu. */
+    /** Server sehat satu negara, terurut (v3.6): TCP dulu, lalu
+     *  uptime>0 dulu (server tanpa uptime sering baru/mati — lihat
+     *  komentar kelas), lalu score desc, lalu ping kecil dulu. */
     public static java.util.ArrayList<Server> serversForCountry(
             java.util.ArrayList<Server> servers, String countryShort) {
         java.util.ArrayList<Server> out = new java.util.ArrayList<Server>();
@@ -174,6 +205,9 @@ public final class VpnGateApi {
         java.util.Collections.sort(out, new java.util.Comparator<Server>() {
             @Override public int compare(Server a, Server b) {
                 if (a.tcp != b.tcp) return a.tcp ? -1 : 1;
+                boolean aUp = a.uptime > 0;
+                boolean bUp = b.uptime > 0;
+                if (aUp != bUp) return aUp ? -1 : 1;
                 if (a.score != b.score) return a.score > b.score ? -1 : 1;
                 if (a.ping != b.ping) return a.ping < b.ping ? -1 : 1;
                 return 0;
@@ -249,7 +283,11 @@ public final class VpnGateApi {
     /** Config lengkap yang ditulis ke stdin proses openvpn: config
      *  VPNGate yang sudah dibersihkan + baris management interface
      *  (socket unix di cacheDir aplikasi, protokol ics-openvpn).
-     *  "" bila server/config tidak valid. */
+     *  v3.6: + "connect-retry-max 1" — OpenVPN default mengulang
+     *  remote yang sama tanpa batas; dengan 1, OpenVPN keluar
+     *  sendiri begitu satu percobaan gagal dan aplikasi langsung
+     *  failover (lihat komentar kelas). "" bila server/config
+     *  tidak valid. */
     public static String buildConfig(Server s, String mgmtSocketPath) {
         if (s == null || s.configText == null || s.configText.isEmpty()) {
             return "";
@@ -258,11 +296,79 @@ public final class VpnGateApi {
         String clean = sanitizeConfig(s.configText);
         StringBuilder sb = new StringBuilder(clean);
         if (!clean.endsWith("\n")) sb.append("\n");
+        sb.append("connect-retry-max 1\n");
         sb.append("management ").append(mgmtSocketPath).append(" unix\n");
         sb.append("management-client\n");
         sb.append("management-query-passwords\n");
         sb.append("management-hold\n");
         return sb.toString();
+    }
+
+    /** Host dari baris "remote <host> <port>" di config ("" bila
+     *  tidak ada / rusak). */
+    public static String parseRemoteHost(String configText) {
+        String[] rp = parseRemote(configText);
+        return rp == null ? "" : rp[0];
+    }
+
+    /** Port dari baris "remote <host> <port>" di config (-1 bila
+     *  tidak ada / bukan angka). */
+    public static int parseRemotePort(String configText) {
+        String[] rp = parseRemote(configText);
+        if (rp == null) return -1;
+        try {
+            int p = Integer.parseInt(rp[1]);
+            return (p > 0 && p <= 65535) ? p : -1;
+        } catch (NumberFormatException ignored) {
+            return -1;
+        }
+    }
+
+    /** Urai baris remote pertama ("remote", host, port) atau null.
+     *  Baris komentar (#) dilewati. */
+    private static String[] parseRemote(String configText) {
+        if (configText == null) return null;
+        for (String rawLine : configText.split("\n")) {
+            String line = rawLine.replace("\r", "").trim();
+            if (line.isEmpty() || line.startsWith("#")) continue;
+            String lower = line.toLowerCase(java.util.Locale.US);
+            if (!lower.startsWith("remote ")) continue;
+            String[] parts = line.split("\\s+");
+            if (parts.length >= 3) {
+                return new String[]{parts[1], parts[2]};
+            }
+        }
+        return null;
+    }
+
+    /** Pre-flight (v3.6): TCP connect biasa ke ip:port dengan
+     *  timeout — true bila port menjawab (server hidup di jaringan
+     *  ini), false bila ditolak/timeout/tidak terjangkau. Dipakai
+     *  SEBELUM OpenVPN dijalankan supaya server mati dilewati dalam
+     *  hitungan detik. Tidak pernah throw. UDP tidak bisa dites
+     *  begini (tanpa handshake) — server UDP dilewati pre-flight
+     *  dan mengandalkan timeout percobaan. */
+    public static boolean isReachable(String ip, int port,
+            int timeoutMs) {
+        if (ip == null || ip.trim().isEmpty()) return false;
+        if (port <= 0 || port > 65535) return false;
+        if (timeoutMs <= 0) timeoutMs = PREFLIGHT_TIMEOUT_MS;
+        java.net.Socket sock = null;
+        try {
+            sock = new java.net.Socket();
+            sock.connect(new java.net.InetSocketAddress(
+                    ip.trim(), port), timeoutMs);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        } finally {
+            if (sock != null) {
+                try {
+                    sock.close();
+                } catch (Exception ignored) {
+                }
+            }
+        }
     }
 
     /** Kecepatan server: "395 MB/dtk", "850 KB/dtk", "120 B/dtk",
@@ -321,7 +427,7 @@ public final class VpnGateApi {
             c.setConnectTimeout(30000);
             c.setReadTimeout(readTimeoutMs > 0 ? readTimeoutMs : 60000);
             c.setRequestProperty("User-Agent",
-                    "Mozilla/5.0 (Linux; Android 13) MuseMulti/3.5");
+                    "Mozilla/5.0 (Linux; Android 13) MuseMulti/3.6");
             c.setInstanceFollowRedirects(true);
             if (c.getResponseCode() != 200) return null;
             java.io.InputStream in = c.getInputStream();

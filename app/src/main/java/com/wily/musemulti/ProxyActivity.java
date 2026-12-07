@@ -10,6 +10,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.text.method.LinkMovementMethod;
+import android.text.util.Linkify;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -76,6 +78,13 @@ import java.util.HashMap;
  * STATISTIK v3.1 (statCardBg sudut membulat 8dp, chip ikon bertint);
  * rapi di layar HP 390px (tidak ada baris yang overflow — teks panjang
  * ellipsize / wrap).
+ *
+ * v3.6: kartu lipat "TUTORIAL: CARA MEMBUAT PROXY SENDIRI (GRATIS)"
+ * (isi dari ProxyTutorial.java — semua URL diverifikasi hidup 7 Des
+ * 2026): Cara 1 daftar proxy gratis, Cara 2 proxy sendiri di VPS
+ * gratis Oracle (dengan peringatan jujur: daftar minta kartu untuk
+ * verifikasi — tanpa kartu tidak bisa), cara tambah node, peringatan
+ * keamanan (HTTPS, jangan password di non-HTTPS, jangan untuk bank).
  */
 public class ProxyActivity extends Activity {
 
@@ -98,6 +107,8 @@ public class ProxyActivity extends Activity {
     private LinearLayout nodeListContainer;
     private LinearLayout assignContainer;
     private LinearLayout formCard;
+    private LinearLayout tutorialContent;
+    private TextView tutorialArrow;
     private TextView statusText;
     private TextView supportText;
     private Button toggleBtn;
@@ -340,6 +351,13 @@ public class ProxyActivity extends Activity {
         assignNote.setTextColor(MUTED);
         assignNote.setPadding(0, dp(8), 0, 0);
         root.addView(assignNote);
+
+        // v3.6: kartu lipat tutorial buat proxy sendiri (gratis).
+        View tutGap = new View(this);
+        tutGap.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(16)));
+        root.addView(tutGap);
+        root.addView(buildTutorialCard());
 
         View divider = new View(this);
         divider.setBackgroundColor(BORDER);
@@ -1007,7 +1025,7 @@ public class ProxyActivity extends Activity {
                     conn.setRequestMethod("GET");
                     conn.setInstanceFollowRedirects(false);
                     conn.setRequestProperty("User-Agent",
-                            "MuseMulti-ProxyTest/3.4");
+                            "MuseMulti-ProxyTest/3.6");
                     int code = conn.getResponseCode();
                     ms = android.os.SystemClock.elapsedRealtime() - t0;
                     if (code >= 100 && code < 600) {
@@ -1042,6 +1060,86 @@ public class ProxyActivity extends Activity {
                 });
             }
         }).start();
+    }
+
+    // ---------- Tutorial buat proxy sendiri (v3.6) ----------
+
+    /** Kartu lipat tutorial (isi dari ProxyTutorial.java). Judul
+     *  diketuk untuk buka/tutup; link URL diketuk membuka browser.
+     *  Rapi 390px: teks wrap, ukuran 12–13sp. */
+    private LinearLayout buildTutorialCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(statCardBg());
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText(ProxyTutorial.TITLE);
+        title.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        title.setTextSize(13);
+        title.setTextColor(GREEN);
+        title.setLetterSpacing(0.04f);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        title.setLayoutParams(titleLp);
+        header.addView(title);
+        tutorialArrow = new TextView(this);
+        tutorialArrow.setText("▸");
+        tutorialArrow.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        tutorialArrow.setTextSize(16);
+        tutorialArrow.setTextColor(GREEN);
+        tutorialArrow.setPadding(dp(8), 0, 0, 0);
+        header.addView(tutorialArrow);
+        header.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                boolean show = tutorialContent.getVisibility()
+                        != View.VISIBLE;
+                tutorialContent.setVisibility(show
+                        ? View.VISIBLE : View.GONE);
+                tutorialArrow.setText(show ? "▾" : "▸");
+            }
+        });
+        card.addView(header);
+
+        tutorialContent = new LinearLayout(this);
+        tutorialContent.setOrientation(LinearLayout.VERTICAL);
+        tutorialContent.setVisibility(View.GONE);
+        tutorialContent.setPadding(0, dp(10), 0, 0);
+        ProxyTutorial.Section[] sections = ProxyTutorial.sections();
+        for (int i = 0; i < sections.length; i++) {
+            ProxyTutorial.Section s = sections[i];
+            TextView st = new TextView(this);
+            st.setText(s.title);
+            st.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            st.setTextSize(13);
+            st.setTextColor(TEXT);
+            st.setPadding(0, i == 0 ? 0 : dp(12), 0, dp(4));
+            tutorialContent.addView(st);
+            TextView body = new TextView(this);
+            body.setText(s.body);
+            body.setTypeface(Typeface.MONOSPACE);
+            body.setTextSize(12);
+            body.setTextColor(MUTED);
+            tutorialContent.addView(body);
+            for (int j = 0; j < s.links.length; j++) {
+                TextView link = new TextView(this);
+                link.setText(s.links[j]);
+                link.setTypeface(Typeface.MONOSPACE);
+                link.setTextSize(12);
+                link.setTextColor(GREEN);
+                link.setLinkTextColor(GREEN);
+                link.setAutoLinkMask(Linkify.WEB_URLS);
+                link.setMovementMethod(
+                        LinkMovementMethod.getInstance());
+                link.setPadding(0, dp(4), 0, 0);
+                tutorialContent.addView(link);
+            }
+        }
+        card.addView(tutorialContent);
+        return card;
     }
 
     // ---------- Helper UI (gaya sama seperti MainActivity) ----------

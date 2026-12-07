@@ -46,6 +46,21 @@ import java.util.List;
  *  - Status dimuat ulang tiap 1 detik (polling field statis
  *    MuseVpnService) — sederhana dan cukup untuk halaman ini.
  *
+ * v3.6 (7 Des 2026, dari verdict HP Wily): (1) FIX KONEK — pre-flight
+ * + connect-retry-max 1 + deteksi kegagalan keras di MuseVpnService
+ * (server mati tidak lagi diulang 45 detik); (2) FIX TEMA — halaman
+ * ini dulu PUTIH di tema gelap karena ScrollView tidak diberi warna
+ * latar (tema aplikasi di manifest adalah Light, MainActivity +
+ * ProxyActivity memberi warna latar sendiri — halaman ini lupa);
+ * kini scroll.setBackgroundColor(BG) + spinner memakai adapter
+ * kustom (warna teks + latar dropdown mengikuti tema, seperti
+ * ProxyActivity); (3) MESIN STATUS — saat menghubungkan tombol
+ * "BATALKAN" (bukan "MEMUTUSKAN…" yang nyangkut), tampil "Server
+ * N/M" + catatan percobaan ("Server 1 gagal, coba server 2…");
+ * PUTUSKAN hanya saat terhubung; MEMUTUSKAN…/MEMBATALKAN… hanya
+ * label sementara sesudah ketuk (tombol nonaktif sampai polling
+ * 1 detik menampilkan status benar).
+ *
  * Izin sistem VPN: VpnService.prepare() — bila mengembalikan
  * Intent, tampilkan dialog persetujuan sistem sekali
  * (startActivityForResult; RESULT_OK -> mulai service).
@@ -145,11 +160,17 @@ public class VpnActivity extends Activity {
 
     private View buildLayout(final boolean dark) {
         ScrollView scroll = new ScrollView(this);
+        // v3.6 FIX TEMA: halaman ini dulu PUTIH di tema gelap —
+        // ScrollView tidak diberi warna latar (tema aplikasi di
+        // manifest adalah Light; MainActivity + ProxyActivity
+        // memberi warna latar sendiri, halaman ini lupa).
+        scroll.setBackgroundColor(BG);
         scroll.setLayoutParams(new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(BG);
         int pad = dp(16);
         root.setPadding(pad, dp(12), pad, dp(24));
         scroll.addView(root);
@@ -210,9 +231,35 @@ public class VpnActivity extends Activity {
         countryLabel.setTextColor(TEXT);
         root.addView(countryLabel);
         countrySpinner = new Spinner(this);
+        // v3.6: adapter kustom supaya teks + latar dropdown mengikuti
+        // tema aplikasi (seperti spinner ProxyActivity) — layout
+        // sistem mentah bisa tidak terbaca di tema gelap.
         countryAdapter = new ArrayAdapter<String>(this,
                 android.R.layout.simple_spinner_item,
-                new ArrayList<String>());
+                new ArrayList<String>()) {
+            @Override
+            public View getView(int position, View convertView,
+                    ViewGroup parent) {
+                TextView v = (TextView) super.getView(position,
+                        convertView, parent);
+                v.setTextColor(TEXT);
+                v.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                v.setTextSize(13);
+                return v;
+            }
+
+            @Override
+            public View getDropDownView(int position, View convertView,
+                    ViewGroup parent) {
+                TextView v = (TextView) super.getDropDownView(position,
+                        convertView, parent);
+                v.setTextColor(TEXT);
+                v.setBackgroundColor(CARD);
+                v.setTypeface(Typeface.MONOSPACE);
+                v.setTextSize(13);
+                return v;
+            }
+        };
         countryAdapter.setDropDownViewResource(
                 android.R.layout.simple_spinner_dropdown_item);
         countrySpinner.setAdapter(countryAdapter);
@@ -442,9 +489,19 @@ public class VpnActivity extends Activity {
     // ---------- Koneksi ----------
 
     private void onConnectClicked() {
-        if (MuseVpnService.state == MuseVpnService.STATE_CONNECTED
-                || MuseVpnService.state
-                == MuseVpnService.STATE_CONNECTING) {
+        if (MuseVpnService.state == MuseVpnService.STATE_CONNECTED) {
+            // v3.6: label sementara yang JUJUR (tombol nonaktif
+            // sampai polling 1 detik menampilkan status benar) —
+            // dulu label "MEMUTUSKAN…" dipakai juga saat masih
+            // menghubungkan, sehingga tampak nyangkut.
+            connectBtn.setText("MEMUTUSKAN…");
+            connectBtn.setEnabled(false);
+            MuseVpnService.stopVpn(this);
+            return;
+        }
+        if (MuseVpnService.state == MuseVpnService.STATE_CONNECTING) {
+            connectBtn.setText("MEMBATALKAN…");
+            connectBtn.setEnabled(false);
             MuseVpnService.stopVpn(this);
             return;
         }
@@ -513,9 +570,23 @@ public class VpnActivity extends Activity {
             connectBtn.setText("PUTUSKAN");
             connectBtn.setEnabled(true);
         } else if (st == MuseVpnService.STATE_CONNECTING) {
+            // v3.6: tombol "BATALKAN" (bukan "MEMUTUSKAN…" — dulu
+            // label itu yang nyangkut di layar HP 7 Des 2026) +
+            // nomor percobaan + catatan per server.
             sb.append("STATUS: MENGHUBUNGKAN…\n");
-            sb.append(MuseVpnService.stateText);
-            connectBtn.setText("MEMUTUSKAN…");
+            if (MuseVpnService.attemptTotal > 0) {
+                sb.append("Server ").append(MuseVpnService.attemptIndex)
+                        .append("/").append(MuseVpnService.attemptTotal)
+                        .append(": ").append(MuseVpnService.currentHost)
+                        .append("\n");
+            }
+            String note = MuseVpnService.attemptNote;
+            if (note != null && !note.isEmpty()) {
+                sb.append(note);
+            } else {
+                sb.append(MuseVpnService.stateText);
+            }
+            connectBtn.setText("BATALKAN");
             connectBtn.setEnabled(true);
         } else if (st == MuseVpnService.STATE_FAILED) {
             sb.append("STATUS: GAGAL\n");
