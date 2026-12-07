@@ -33,6 +33,11 @@ public final class VpnStore {
     /** Nama file cache CSV mentah di filesDir aplikasi. */
     public static final String CACHE_FILE = "vpngate.csv";
 
+    /** File log terminal VPN sesi terakhir (filesDir/vpn_log.txt,
+     *  v3.15 — supaya log tetap terlihat saat halaman dibuka ulang;
+     *  isi: satu entri VpnLog per baris "LEVEL|HH:MM:SS|teks"). */
+    public static final String LOG_FILE = "vpn_log.txt";
+
     /** Server mati kedaluwarsa sesudah 1 jam (server relawan bisa
      *  hidup lagi). */
     public static final long DEAD_TTL_MS = 60L * 60L * 1000L;
@@ -211,6 +216,90 @@ public final class VpnStore {
             return new String(buf, 0, read, "UTF-8");
         } catch (Exception ignored) {
             return "";
+        }
+    }
+
+    /** Baca daftar cadangan BUNDLED dari aset aplikasi ("" bila
+     *  aset tidak ada / tidak bisa dibaca). Dipakai HANYA bila
+     *  fetch API gagal DAN cache kosong — lihat VpnGateApi
+     *  FALLBACK_DATE (potret 7 Des 2026, bisa basi). */
+    public static String loadFallbackAsset(Context ctx) {
+        try {
+            java.io.InputStream in =
+                    ctx.getAssets().open(VpnGateApi.FALLBACK_ASSET);
+            java.io.ByteArrayOutputStream bos =
+                    new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+            in.close();
+            return bos.toString("UTF-8");
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    /** Tulis log terminal sesi ini ke filesDir (dipangkas ke
+     *  VpnLog.MAX_LINES). false bila gagal — log di memori tetap
+     *  jalan, hanya simpanan sesi hilang. */
+    public static boolean saveLog(Context ctx,
+            java.util.ArrayList<VpnLog.Entry> entries) {
+        if (ctx == null) return false;
+        try {
+            java.util.ArrayList<VpnLog.Entry> trimmed =
+                    VpnLog.trim(entries);
+            StringBuilder sb = new StringBuilder();
+            for (VpnLog.Entry e : trimmed) {
+                sb.append(VpnLog.encode(e)).append("\n");
+            }
+            File f = new File(ctx.getFilesDir(), LOG_FILE);
+            FileOutputStream out = new FileOutputStream(f);
+            out.write(sb.toString().getBytes("UTF-8"));
+            out.close();
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    /** Baca log terminal sesi terakhir (daftar kosong bila belum
+     *  pernah ada log / file rusak). Baris rusak dilewati. */
+    public static java.util.ArrayList<VpnLog.Entry> loadLog(
+            Context ctx) {
+        java.util.ArrayList<VpnLog.Entry> out =
+                new java.util.ArrayList<VpnLog.Entry>();
+        if (ctx == null) return out;
+        try {
+            File f = new File(ctx.getFilesDir(), LOG_FILE);
+            if (!f.exists()) return out;
+            FileInputStream in = new FileInputStream(f);
+            byte[] buf = new byte[(int) f.length()];
+            int read = 0;
+            while (read < buf.length) {
+                int n = in.read(buf, read, buf.length - read);
+                if (n < 0) break;
+                read += n;
+            }
+            in.close();
+            String text = new String(buf, 0, read, "UTF-8");
+            for (String line : text.split("\n")) {
+                VpnLog.Entry e = VpnLog.decode(line.trim());
+                if (e != null) out.add(e);
+            }
+        } catch (Exception ignored) {
+        }
+        return VpnLog.trim(out);
+    }
+
+    /** Hapus simpanan log (tombol BERSIHKAN di terminal). */
+    public static boolean clearLog(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            File f = new File(ctx.getFilesDir(), LOG_FILE);
+            if (f.exists()) return f.delete();
+            return true;
+        } catch (Exception ignored) {
+            return false;
         }
     }
 }

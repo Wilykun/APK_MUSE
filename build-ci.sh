@@ -10,7 +10,7 @@
 #     update menimpa APK release karena sertifikatnya beda).
 #
 # Cara pakai di CI:  ./build-ci.sh
-# Hasil: output/Muse-Multi-v3.14-unsigned.apk
+# Hasil: output/Muse-Multi-v3.15-unsigned.apk
 #
 # v3.5: binary OpenVPN prebuilt (ics-openvpn v0.7.69) TIDAK disimpan di
 # repo (push-files menolak binary) — skrip ini mengunduh APK resmi
@@ -82,7 +82,7 @@ echo "== 2. aapt2 link (minSdk 21, targetSdk 28) =="
   --java "$BUILD_DIR/gen" \
   --auto-add-overlay \
   --min-sdk-version 21 --target-sdk-version 28 \
-  --version-code 35 --version-name 3.14 \
+  --version-code 36 --version-name 3.15 \
   "$BUILD_DIR/compiled.zip"
 
 echo "== 3. javac (Java 8 target, android.jar API 34) =="
@@ -124,11 +124,20 @@ with zipfile.ZipFile(apk, 'a', zipfile.ZIP_DEFLATED) as z:
             print("ditambahkan:", arc)
 EOF
 
+echo "== 5c. tambah aset daftar cadangan VPN (v3.15) =="
+python3 - "$BUILD_DIR/app-unaligned.apk" "$ROOT/app/src/main/assets/vpngate-fallback.csv" <<'EOF'
+import sys, zipfile
+apk, asset = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(apk, 'a', zipfile.ZIP_DEFLATED) as z:
+    z.write(asset, 'assets/vpngate-fallback.csv')
+print("ditambahkan: assets/vpngate-fallback.csv")
+EOF
+
 echo "== 6. zipalign -> APK unsigned =="
-"$BT/zipalign" -f 4 "$BUILD_DIR/app-unaligned.apk" "$ROOT/output/Muse-Multi-v3.14-unsigned.apk"
+"$BT/zipalign" -f 4 "$BUILD_DIR/app-unaligned.apk" "$ROOT/output/Muse-Multi-v3.15-unsigned.apk"
 
 echo "== 7. verifikasi (unsigned: hanya badging, belum ada tanda tangan) =="
-"$BT/aapt2" dump badging "$ROOT/output/Muse-Multi-v3.14-unsigned.apk"
+"$BT/aapt2" dump badging "$ROOT/output/Muse-Multi-v3.15-unsigned.apk"
 ls -lh "$ROOT/output/"
-sha256sum "$ROOT/output/Muse-Multi-v3.14-unsigned.apk"
+sha256sum "$ROOT/output/Muse-Multi-v3.15-unsigned.apk"
 echo "BUILD CI OK (unsigned)"

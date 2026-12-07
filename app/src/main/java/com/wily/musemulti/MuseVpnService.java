@@ -125,8 +125,20 @@ public class MuseVpnService extends VpnService {
     public static volatile long bytesIn = 0;
     public static volatile long bytesOut = 0;
     public static volatile String lastError = "";
-    /** Ekor log openvpn (maks 15 baris, dipisah \n). */
+    /** Ekor log openvpn (maks 15 baris, dipisah \n) — format LAMA
+     *  (teks polos, dipakai tes lama + kompatibilitas). */
     public static volatile String logTail = "";
+    /** Log terminal TERSTRUKTUR v3.15 (VpnLog.Entry: level + jam +
+     *  teks, maks VpnLog.MAX_LINES) — sumber render terminal
+     *  hacker di VpnActivity. Diakses sinkron pada kelas ini;
+     *  VpnActivity memakai getLogSnapshot(). logTail di atas
+     *  diturunkan dari daftar ini (15 baris terakhir, teks polos)
+     *  supaya kode lama tetap jalan. */
+    public static final ArrayList<VpnLog.Entry> logLines =
+            new ArrayList<VpnLog.Entry>();
+    /** Sumber daftar server terakhir ("API"/"cache"/"cadangan"/
+     *  "gagal") — dipakai log + label sumber di UI. */
+    public static volatile String lastListSource = "";
     /** Percobaan failover berjalan (v3.6, 1-based; 0 = belum ada). */
     public static volatile int attemptIndex = 0;
     /** Jumlah kandidat failover untuk koneksi ini (v3.6). */
@@ -261,11 +273,15 @@ public class MuseVpnService extends VpnService {
         // Sistem mencabut VPN (VPN lain mengambil alih / dimatikan
         // dari Pengaturan) — bersihkan seperti stop biasa.
         lastError = "VPN dicabut sistem (VPN lain / Pengaturan).";
+        appendLog(VpnLog.ERROR, lastError);
         requestStop();
         super.onRevoke();
     }
 
     private void requestStop() {
+        if (state == STATE_CONNECTED || state == STATE_CONNECTING) {
+            appendLog(VpnLog.WARN, "VPN diputuskan.");
+        }
         stopRequested = true;
         try {
             if (mgmtSocket != null) mgmtSocket.close();
@@ -321,20 +337,52 @@ public class MuseVpnService extends VpnService {
         if (line == null) return;
         String t = line.trim();
         if (t.isEmpty()) return;
+        appendLog(VpnLog.classify(t), t);
+    }
+
+    /** Tambah satu baris terminal dengan level eksplisit (v3.15).
+     *  Level dari kejadian NYATA (bukan tebakan): OK hanya bila
+     *  OpenVPN melaporkan CONNECTED, ERROR hanya bila ada alasan
+     *  gagal yang benar. Baris disimpan ke logLines (maks 200),
+     *  logTail diturunkan (15 terakhir, teks polos), dan simpanan
+     *  sesi ditulis ke filesDir (best effort). */
+    private void appendLog(int level, String text) {
+        if (text == null) return;
+        String t = text.trim();
+        if (t.isEmpty()) return;
         synchronized (MuseVpnService.class) {
-            String cur = logTail;
-            if (!cur.isEmpty()) cur += "\n";
-            cur += t;
-            String[] parts = cur.split("\n");
-            if (parts.length > 15) {
-                StringBuilder sb = new StringBuilder();
-                for (int i = parts.length - 15; i < parts.length; i++) {
-                    if (sb.length() > 0) sb.append("\n");
-                    sb.append(parts[i]);
-                }
-                cur = sb.toString();
+            logLines.add(VpnLog.entry(level, t));
+            java.util.ArrayList<VpnLog.Entry> trimmed =
+                    VpnLog.trim(logLines);
+            logLines.clear();
+            logLines.addAll(trimmed);
+            StringBuilder sb = new StringBuilder();
+            int start = logLines.size() > 15
+                    ? logLines.size() - 15 : 0;
+            for (int i = start; i < logLines.size(); i++) {
+                if (sb.length() > 0) sb.append("\n");
+                sb.append(VpnLog.formatPlain(logLines.get(i)));
             }
-            logTail = cur;
+            logTail = sb.toString();
+        }
+        try {
+            VpnStore.saveLog(this, logLines);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Salinan logLines (aman dibaca dari UI thread). */
+    public static ArrayList<VpnLog.Entry> getLogSnapshot() {
+        synchronized (MuseVpnService.class) {
+            return new ArrayList<VpnLog.Entry>(logLines);
+        }
+    }
+
+    /** Kosongkan log terminal (tombol BERSIHKAN di VpnActivity). */
+    public static void clearLogLines() {
+        synchronized (MuseVpnService.class) {
+            logLines.clear();
+            logTail = "";
         }
     }
 
@@ -382,24 +430,36 @@ public class MuseVpnService extends VpnService {
 
     private void connectLoop(String country, String selectedHost) {
         setState(STATE_CONNECTING, "Memuat daftar server…");
+        appendLog(VpnLog.STEP, "Memuat daftar server VPNGate…");
         currentCountry = country;
         java.util.ArrayList<VpnGateApi.Server> servers = loadServers();
         if (servers == null || servers.isEmpty()) {
+            appendLog(VpnLog.ERROR,
+                    "Daftar server tidak bisa dimuat (API + cache + "
+                    + "cadangan gagal).");
             fail("Tidak bisa memuat daftar server VPNGate. "
                     + "Periksa internet, lalu coba lagi.");
             finishWorker();
             return;
         }
+        appendLog(VpnLog.OK, "Daftar dimuat: " + servers.size()
+                + " server, "
+                + VpnGateApi.countries(servers).size()
+                + " negara (sumber: " + lastListSource + ").");
         java.util.Set<String> dead = VpnStore.getDeadHosts(this);
         java.util.ArrayList<VpnGateApi.Server> candidates =
                 VpnGateApi.pickFailoverCandidates(servers, country,
                         selectedHost, dead, MAX_ATTEMPTS);
         if (candidates.isEmpty()) {
+            appendLog(VpnLog.ERROR, "Tidak ada server sehat di "
+                    + country + " saat ini.");
             fail("Tidak ada server sehat di negara " + country
                     + " saat ini. Coba negara lain.");
             finishWorker();
             return;
         }
+        appendLog(VpnLog.INFO, "Negara " + country + " — "
+                + candidates.size() + " kandidat failover.");
         attemptTotal = candidates.size();
         attemptIndex = 0;
         attemptNote = "";
@@ -424,22 +484,28 @@ public class MuseVpnService extends VpnService {
                             + " tidak terjangkau (" + s.ip + ":"
                             + port + ") — coba server berikut…";
                     attemptNote = note;
-                    appendLog("Pre-flight: " + note);
+                    appendLog(VpnLog.ERROR, "Pre-flight: " + note);
                     VpnStore.markDead(this, s.hostName);
                     setState(STATE_CONNECTING, note);
                     continue;
                 }
+                appendLog(VpnLog.OK, "Pre-flight OK: " + s.ip + ":"
+                        + port + " menjawab.");
             }
             setState(STATE_CONNECTING,
                     "Menghubungkan ke " + s.hostName + " (" + country
                             + ")…");
+            appendLog(VpnLog.STEP, "Percobaan " + attemptIndex + "/"
+                    + attemptTotal + ": " + s.hostName + " (" + s.ip
+                    + ", " + country + ")…");
             boolean ok = connectAttempt(s);
             if (ok) {
                 // Terhubung — pantau sampai stop / proses mati.
                 monitorConnected();
                 if (stopRequested) break;
                 // Proses mati sendiri -> failover ke server berikut.
-                appendLog("OpenVPN berhenti sendiri — failover.");
+                appendLog(VpnLog.WARN,
+                        "OpenVPN berhenti sendiri — failover.");
                 attemptNote = "Server " + attemptIndex + "/"
                         + attemptTotal + " putus sendiri — coba server "
                         + "berikut…";
@@ -462,6 +528,7 @@ public class MuseVpnService extends VpnService {
 
     private void fail(String msg) {
         lastError = msg;
+        appendLog(VpnLog.ERROR, msg);
         setState(STATE_FAILED, msg);
     }
 
@@ -499,17 +566,35 @@ public class MuseVpnService extends VpnService {
         }
     }
 
-    /** Muat daftar server: cache dulu, bila kosong fetch API. */
+    /** Muat daftar server: cache dulu, bila kosong fetch API, bila
+     *  gagal pakai daftar cadangan bundled. lastListSource mencatat
+     *  sumbernya ("cache"/"API"/"cadangan"/"gagal") untuk log + UI. */
     private java.util.ArrayList<VpnGateApi.Server> loadServers() {
         String cached = VpnStore.loadCache(this);
         java.util.ArrayList<VpnGateApi.Server> list =
                 VpnGateApi.parseCsv(cached);
-        if (!list.isEmpty()) return list;
+        if (!list.isEmpty()) {
+            lastListSource = "cache";
+            return list;
+        }
         // Cache kosong/rusak — fetch API (60 detik, di thread worker).
         String csv = fetchApiCsv();
-        if (csv == null || csv.isEmpty()) return list;
-        VpnStore.saveCache(this, csv);
-        return VpnGateApi.parseCsv(csv);
+        if (csv != null && !csv.isEmpty()) {
+            VpnStore.saveCache(this, csv);
+            lastListSource = "API";
+            return VpnGateApi.parseCsv(csv);
+        }
+        // API gagal — daftar cadangan bundled (potret 7 Des 2026,
+        // bisa basi; UI menandainya).
+        String fb = VpnStore.loadFallbackAsset(this);
+        java.util.ArrayList<VpnGateApi.Server> fbList =
+                VpnGateApi.parseCsv(fb);
+        if (!fbList.isEmpty()) {
+            lastListSource = "cadangan";
+            return fbList;
+        }
+        lastListSource = "gagal";
+        return list;
     }
 
     private String fetchApiCsv() {
@@ -552,6 +637,7 @@ public class MuseVpnService extends VpnService {
         if (binary.isEmpty()) {
             lastError = "Binary OpenVPN tidak ada di HP ini "
                     + "(butuh prosesor arm64 / ARM 32-bit).";
+            appendLog(VpnLog.ERROR, lastError);
             return false;
         }
         String mgmtPath = getCacheDir().getAbsolutePath()
@@ -559,8 +645,11 @@ public class MuseVpnService extends VpnService {
         String config = VpnGateApi.buildConfig(server, mgmtPath);
         if (config.isEmpty()) {
             lastError = "Config server rusak (base64 tidak bisa dibaca).";
+            appendLog(VpnLog.ERROR, lastError);
             return false;
         }
+        appendLog(VpnLog.STEP, "Menjalankan OpenVPN → "
+                + server.hostName + " (" + server.ip + ")…");
         // Socket management: hapus file basi, bind, listen.
         try {
             File stale = new File(mgmtPath);
@@ -764,6 +853,9 @@ public class MuseVpnService extends VpnService {
                     if (sp.length >= 4) remoteIp = sp[3].trim();
                     if (sp.length >= 5) currentIp = sp[4].trim();
                     connectedSince = System.currentTimeMillis();
+                    appendLog(VpnLog.OK, "TERHUBUNG — IP keluar "
+                            + remoteIp + " • IP lokal " + currentIp
+                            + " • " + currentCountry);
                     setState(STATE_CONNECTED,
                             "Terhubung — " + currentHost);
                 } else {
@@ -774,6 +866,8 @@ public class MuseVpnService extends VpnService {
                     if ("RECONNECTING".equals(name)) {
                         hardFailSeen = true;
                     }
+                    appendLog(VpnLog.classifyState(name),
+                            "OpenVPN: " + name);
                     setState(STATE_CONNECTING, "OpenVPN: " + name);
                 }
             }

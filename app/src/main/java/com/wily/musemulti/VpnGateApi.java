@@ -79,6 +79,16 @@ public final class VpnGateApi {
     /** API daftar server VPNGate (publik, tanpa key). */
     public static final String API_URL = "https://www.vpngate.net/api/iphone/";
 
+    /** Daftar cadangan BUNDLED (aset vpngate-fallback.csv) — dipakai
+     *  HANYA bila fetch API gagal DAN cache kosong (mis. instal
+     *  baru tanpa internet). Isinya potret API 7 Des 2026 (16
+     *  server, 10 negara, semua server US yang ada saat itu) dan
+     *  BISA BASI — UI menandainya "DAFTAR CADANGAN" + tanggal.
+     *  Bukan daftar buatan tangan: server dipilih otomatis dari
+     *  CSV live (top 2 per negara, urutan v3.6). */
+    public static final String FALLBACK_ASSET = "vpngate-fallback.csv";
+    public static final String FALLBACK_DATE = "2026-12-07";
+
     /** Timeout pre-flight TCP connect per server (ms) — v3.6. */
     public static final int PREFLIGHT_TIMEOUT_MS = 3000;
 
@@ -188,6 +198,50 @@ public final class VpnGateApi {
             if (shortCode.equals(s.countryShort)) return s.countryLong;
         }
         return "";
+    }
+
+    /** Jumlah server SEHAT satu negara (yang tampil di daftar —
+     *  v3.15 menampilkan SEMUA server sehat, tanpa batas 20). */
+    public static int countryCount(
+            java.util.ArrayList<Server> servers, String shortCode) {
+        if (servers == null || shortCode == null) return 0;
+        int n = 0;
+        for (Server s : servers) {
+            if (!isHealthy(s)) continue;
+            if (shortCode.equals(s.countryShort)) n++;
+        }
+        return n;
+    }
+
+    /** Label negara untuk spinner: "United States (US) • 4 server"
+     *  (nama panjang + kode + jumlah server sehat). v3.15 — Wily
+     *  minta region lengkap + jumlah IP terlihat, bukan cuma nama. */
+    public static String countryLabel(
+            java.util.ArrayList<Server> servers, String shortCode) {
+        if (shortCode == null) return "";
+        String longName = countryLongFor(servers, shortCode);
+        int n = countryCount(servers, shortCode);
+        String base = longName.isEmpty()
+                ? shortCode : longName + " (" + shortCode + ")";
+        return base + " • " + n + " server";
+    }
+
+    /** Server terbaik per negara (urutan v3.6 yang sama dengan
+     *  serversForCountry) — dipakai membangun daftar cadangan
+     *  bundled: top N per negara, SEMUA server bila negara itu
+     *  punya <= N (US selalu lengkap). Tidak pernah throw. */
+    public static java.util.ArrayList<Server> topPerCountry(
+            java.util.ArrayList<Server> servers, int perCountry) {
+        java.util.ArrayList<Server> out = new java.util.ArrayList<Server>();
+        if (servers == null) return out;
+        if (perCountry <= 0) perCountry = 2;
+        for (String code : countries(servers)) {
+            java.util.ArrayList<Server> list =
+                    serversForCountry(servers, code);
+            int take = Math.min(perCountry, list.size());
+            for (int i = 0; i < take; i++) out.add(list.get(i));
+        }
+        return out;
     }
 
     /** Server sehat satu negara, terurut (v3.6): TCP dulu, lalu
