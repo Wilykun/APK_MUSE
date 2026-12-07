@@ -14,9 +14,11 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
+import android.os.SystemClock;
 import android.os.Looper;
 import android.text.InputFilter;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.RenderProcessGoneDetail;
@@ -1470,14 +1472,34 @@ public class DiskusiActivity extends Activity {
     }
 
     /** Kirim teks ke WebView panel instance ini. Hasil: "ok" |
-     *  "ok-enter" | "no-input" | "error:<pesan>" | "no-webview" |
-     *  "timeout" | "not-landed".
-     *  ("no-send" hanya ditangani describeSendResult sebagai
-     *  pertahanan — JS tidak pernah menghasilkannya.)
-     *  v3.10: "ok" HANYA bila pesan dikonfirmasi masuk ke chat
-     *  (museSentCheckScript, 600 ms sesudah klik supaya halaman
-     *  sempat mengosongkan kotak) — klik tombol / Enter sintetis
-     *  yang diabaikan halaman tidak lagi dianggap terkirim. */
+     *  "no-input" | "no-webview" | "timeout" | "not-landed" |
+     *  "type-failed" | "not-focused" | "error:<pesan>".
+     *  v3.11 (riset GitHub — duclm1x1/Muse-Chat-MCP muse-driver.mjs
+     *  + sunnycho100/ai-hub TEXT_INSERTION_RESEARCH.md + Kairo
+     *  #28): komposer muse.ai adalah LEXICAL contenteditable, dan
+     *  konfirmasi kirim v3.10 terbukti punya false positive (kotak
+     *  kosong + ekor teks di body). Alur baru, DI DALAM proses
+     *  panel ini (di sinilah WebView-nya hidup, jadi IME +
+     *  KeyEvent asli bisa dipakai):
+     *   1. WebView difokuskan (requestFocus) — IME commitText
+     *      butuh fokus dokumen ("not-focused" bila gagal).
+     *   2. Hitung pesan pengguna yang sama SEBELUM kirim.
+     *   3. Fokus editor + kosongkan (museFocusEditorScript,
+     *      kursor di akhir).
+     *   4. Ketik dengan strategi percobaan ini (1=IME commitText,
+     *      2=execCommand/setter menurut jenis komposer, 3=paste)
+     *      lalu VERIFIKASI baca-balik isi komposer — harus sama
+     *      dengan teks, kalau tidak "type-failed".
+     *   5. Kirim dengan KeyEvent Enter ASLI (dispatchKeyEvent);
+     *      bila tidak ditangani, klik tombol aksi terakhir lalu
+     *      Control+Enter asli.
+     *   6. "ok" HANYA bila pesan pengguna BARU dengan teks sama
+     *      muncul di chat (jumlah sesudah > sebelum, poll maks
+     *      3 detik) — kalau tidak "not-landed".
+     *  Percobaan gagal ("type-failed"/"not-landed"/"timeout"/
+     *  "not-focused") diulang sampai MAX_SEND_ATTEMPTS dengan
+     *  STRATEGI BERBEDA tiap ulang (finishOwnAttempt) — baru lalu
+     *  gagal jujur dengan sebab benar. */
     private void sendToOwnPanel(final String text,
             final ResultCallback onResult) {
         WebView wv = panelWebView;
@@ -1485,54 +1507,341 @@ public class DiskusiActivity extends Activity {
             onResult.onResult("no-webview");
             return;
         }
-        evalJsGuarded(wv, DiskusiAdapters.museSendScript(text),
-                DiskusiLogic.CMD_TIMEOUT_SEND_MS,
+        // v3.11 (R5): panel HARUS fokus sebelum kirim — IME
+        // commitText butuh WebView fokus + editor fokus. Ini
+        // requestFocus di proses panel sendiri, BUKAN
+        // bringSelfToFront (itu urusan ruangan, dan kini jalan
+        // SESUDAH kirim selesai — lihat sendToPanelAttempt).
+        if (!wv.requestFocus()) {
+            onResult.onResult("not-focused");
+            return;
+        }
+        sendOwnAttempt(text, onResult, 1);
+    }
+
+    /** Satu percobaan kirim ke panel sendiri (lihat sendToOwnPanel
+     *  untuk alurnya). [attempt] 1-based; strategi ketik dipilih
+     *  DiskusiLogic.sendStrategyForAttempt. */
+    private void sendOwnAttempt(final String text,
+            final ResultCallback onResult, final int attempt) {
+        final WebView wv = panelWebView;
+        if (wv == null) {
+            onResult.onResult("no-webview");
+            return;
+        }
+        // Langkah 2: hitung pesan pengguna yang sama SEBELUM kirim.
+        evalJsGuarded(wv,
+                DiskusiAdapters.museUserMessageCountScript(text),
+                DiskusiLogic.CMD_TIMEOUT_READ_MS,
+                new android.webkit.ValueCallback<String>() {
+                    @Override
+                    public void onReceiveValue(String rawBefore) {
+                        String b = DiskusiAdapters.unquoteJs(rawBefore);
+                        if (b == null) {
+                            finishOwnAttempt(text, onResult, attempt,
+                                    "timeout");
+                            return;
+                        }
+                        final int before = parseUserCount(b);
+                        // Langkah 3: fokus editor + kosongkan.
+                        evalJsGuarded(wv,
+                                DiskusiAdapters.museFocusEditorScript(),
+                                DiskusiLogic.CMD_TIMEOUT_READ_MS,
+                                new android.webkit.ValueCallback<String>() {
+                                    @Override
+                                    public void onReceiveValue(
+                                            String rawFocus) {
+                                        String f = DiskusiAdapters
+                                                .unquoteJs(rawFocus);
+                                        if (f == null) {
+                                            finishOwnAttempt(text,
+                                                    onResult, attempt,
+                                                    "timeout");
+                                        } else if ("no-input".equals(f)) {
+                                            onResult.onResult("no-input");
+                                        } else if (!"ready".equals(f)) {
+                                            finishOwnAttempt(text,
+                                                    onResult, attempt,
+                                                    "type-failed");
+                                        } else {
+                                            typeOwnPanel(wv, text,
+                                                    attempt, before,
+                                                    onResult);
+                                        }
+                                    }
+                                });
+                    }
+                });
+    }
+
+    /** Langkah 4: ketik + verifikasi baca-balik isi komposer. */
+    private void typeOwnPanel(final WebView wv, final String text,
+            final int attempt, final int before,
+            final ResultCallback onResult) {
+        final String strategy =
+                DiskusiLogic.sendStrategyForAttempt(attempt);
+        if ("ime".equals(strategy)) {
+            typeViaIme(wv, text, DiskusiLogic.IME_COMMIT_RETRIES,
+                    new BoolCallback() {
+                        @Override
+                        public void onResult(boolean ok) {
+                            if (!ok) {
+                                finishOwnAttempt(text, onResult, attempt,
+                                        "type-failed");
+                                return;
+                            }
+                            verifyComposerText(wv, text, attempt, before,
+                                    onResult);
+                        }
+                    });
+            return;
+        }
+        // exec / paste: strategi JS — jenis komposer dicek dulu
+        // supaya textarea memakai native setter eksplisit (strategi
+        // "exec" di JS sendiri sudah element-aware).
+        evalJsGuarded(wv, DiskusiAdapters.museComposerKindScript(),
+                DiskusiLogic.CMD_TIMEOUT_READ_MS,
+                new android.webkit.ValueCallback<String>() {
+                    @Override
+                    public void onReceiveValue(String rawKind) {
+                        String kind = DiskusiAdapters.unquoteJs(rawKind);
+                        String jsStrategy = strategy;
+                        if ("exec".equals(strategy)
+                                && "textarea".equals(kind)) {
+                            jsStrategy = "setter";
+                        }
+                        evalJsGuarded(wv,
+                                DiskusiAdapters.museTypeScript(text,
+                                        jsStrategy),
+                                DiskusiLogic.CMD_TIMEOUT_SEND_MS,
+                                new android.webkit.ValueCallback<String>() {
+                                    @Override
+                                    public void onReceiveValue(
+                                            String rawType) {
+                                        String r = DiskusiAdapters
+                                                .unquoteJs(rawType);
+                                        if (r == null) {
+                                            finishOwnAttempt(text,
+                                                    onResult, attempt,
+                                                    "timeout");
+                                        } else if ("typed".equals(r)) {
+                                            verifyComposerText(wv, text,
+                                                    attempt, before,
+                                                    onResult);
+                                        } else if ("no-input".equals(r)) {
+                                            onResult.onResult("no-input");
+                                        } else {
+                                            finishOwnAttempt(text,
+                                                    onResult, attempt,
+                                                    "type-failed");
+                                        }
+                                    }
+                                });
+                    }
+                });
+    }
+
+    /** Verifikasi baca-balik: isi komposer HARUS sama dengan teks
+     *  yang dikirim — kalau tidak, strategi ketik itu gagal
+     *  (Lexical tidak memperbarui modelnya) dan percobaan
+     *  dinyatakan "type-failed". Lalu lanjut langkah 5 (Enter). */
+    private void verifyComposerText(final WebView wv, final String text,
+            final int attempt, final int before,
+            final ResultCallback onResult) {
+        evalJsGuarded(wv, DiskusiAdapters.museComposerTextScript(),
+                DiskusiLogic.CMD_TIMEOUT_READ_MS,
                 new android.webkit.ValueCallback<String>() {
                     @Override
                     public void onReceiveValue(String raw) {
-                        String r = DiskusiAdapters.unquoteJs(raw);
-                        if (r == null) {
-                            onResult.onResult("timeout");
+                        String got = DiskusiAdapters.unquoteJs(raw);
+                        if (got == null) {
+                            finishOwnAttempt(text, onResult, attempt,
+                                    "timeout");
+                        } else if (!DiskusiAdapters.sameText(got, text)) {
+                            finishOwnAttempt(text, onResult, attempt,
+                                    "type-failed");
+                        } else {
+                            sendEnterAndVerify(wv, text, attempt, before,
+                                    onResult);
+                        }
+                    }
+                });
+    }
+
+    /** Langkah 5+6: Enter ASLI lalu verifikasi pesan pengguna baru
+     *  muncul. KeyEvent asli (dispatchKeyEvent) — BUKAN
+     *  KeyboardEvent JS sintetis (diabaikan Lexical, R3). Bila
+     *  Enter tidak ditangani WebView, klik tombol aksi terakhir
+     *  lalu Control+Enter asli. */
+    private void sendEnterAndVerify(final WebView wv, final String text,
+            final int attempt, final int before,
+            final ResultCallback onResult) {
+        if (dispatchEnterKey(wv, false)) {
+            pollUserMessageLanded(wv, text, attempt, before,
+                    SystemClock.uptimeMillis()
+                            + DiskusiLogic.SEND_VERIFY_TIMEOUT_MS,
+                    onResult);
+            return;
+        }
+        evalJsGuarded(wv, DiskusiAdapters.museSendActionScript(),
+                DiskusiLogic.CMD_TIMEOUT_READ_MS,
+                new android.webkit.ValueCallback<String>() {
+                    @Override
+                    public void onReceiveValue(String raw) {
+                        dispatchEnterKey(wv, true);
+                        pollUserMessageLanded(wv, text, attempt, before,
+                                SystemClock.uptimeMillis()
+                                        + DiskusiLogic
+                                        .SEND_VERIFY_TIMEOUT_MS,
+                                onResult);
+                    }
+                });
+    }
+
+    /** Poll jumlah pesan pengguna: "ok" HANYA bila jumlah sesudah
+     *  Enter LEBIH BESAR dari sebelum kirim. Batas 3 detik — lalu
+     *  "not-landed" (pesan tidak pernah masuk ke chat). */
+    private void pollUserMessageLanded(final WebView wv,
+            final String text, final int attempt, final int before,
+            final long deadlineMs, final ResultCallback onResult) {
+        evalJsGuarded(wv,
+                DiskusiAdapters.museUserMessageCountScript(text),
+                DiskusiLogic.CMD_TIMEOUT_READ_MS,
+                new android.webkit.ValueCallback<String>() {
+                    @Override
+                    public void onReceiveValue(String raw) {
+                        String c = DiskusiAdapters.unquoteJs(raw);
+                        if (c != null && parseUserCount(c) > before) {
+                            onResult.onResult("ok");
                             return;
                         }
-                        if (!"ok".equals(r) && !"ok-enter".equals(r)) {
-                            onResult.onResult(r);
+                        if (c == null) {
+                            finishOwnAttempt(text, onResult, attempt,
+                                    "timeout");
                             return;
                         }
-                        // v3.10: konfirmasi — pesan benar masuk?
+                        if (SystemClock.uptimeMillis() >= deadlineMs) {
+                            finishOwnAttempt(text, onResult, attempt,
+                                    "not-landed");
+                            return;
+                        }
                         uiHandler.postDelayed(new Runnable() {
                             @Override
                             public void run() {
-                                WebView wv2 = panelWebView;
-                                if (wv2 == null) {
+                                if (panelWebView == null) {
                                     onResult.onResult("no-webview");
                                     return;
                                 }
-                                evalJsGuarded(wv2,
-                                        DiskusiAdapters
-                                                .museSentCheckScript(text),
-                                        DiskusiLogic.CMD_TIMEOUT_READ_MS,
-                                        new android.webkit.ValueCallback<String>() {
-                                            @Override
-                                            public void onReceiveValue(
-                                                    String raw2) {
-                                                String c = DiskusiAdapters
-                                                        .unquoteJs(raw2);
-                                                if (c == null) {
-                                                    onResult.onResult(
-                                                            "timeout");
-                                                } else if ("1".equals(c)) {
-                                                    onResult.onResult("ok");
-                                                } else {
-                                                    onResult.onResult(
-                                                            "not-landed");
-                                                }
-                                            }
-                                        });
+                                pollUserMessageLanded(panelWebView, text,
+                                        attempt, before, deadlineMs,
+                                        onResult);
                             }
-                        }, 600);
+                        }, DiskusiLogic.SEND_VERIFY_POLL_MS);
                     }
                 });
+    }
+
+    /** Akhiri satu percobaan kirim panel-sendiri: gagal yang bisa
+     *  diulang ("type-failed"/"not-landed"/"timeout"/"not-focused")
+     *  dicoba lagi sampai MAX_SEND_ATTEMPTS dengan STRATEGI KETIK
+     *  BERBEDA (attempt+1); "no-input"/"no-webview"/"error:*"
+     *  diteruskan langsung (mengulang tidak membantu). */
+    private void finishOwnAttempt(final String text,
+            final ResultCallback onResult, final int attempt,
+            String result) {
+        if (("not-landed".equals(result) || "timeout".equals(result)
+                || "type-failed".equals(result)
+                || "not-focused".equals(result))
+                && attempt < DiskusiLogic.MAX_SEND_ATTEMPTS) {
+            final int next = attempt + 1;
+            uiHandler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    sendOwnAttempt(text, onResult, next);
+                }
+            }, DiskusiLogic.WARMUP_POLL_MS);
+            return;
+        }
+        onResult.onResult(result);
+    }
+
+    /** v3.11: ketik lewat IME InputConnection — padanan WebView
+     *  dari keyboard.insertText tepercaya di driver Playwright
+     *  (jalur insertText CDP tidak tersedia di WebView Android).
+     *  WebView harus fokus + editor harus fokus (museFocusEditor
+     *  sudah jalan sebelum ini). commitText(text, 1) memasukkan
+     *  teks lewat jalur IME yang DITERIMA Lexical (bukan cat DOM,
+     *  bukan event sintetis). InputConnection bisa null bila
+     *  WebView belum fokus — diulang beberapa kali. */
+    private void typeViaIme(final WebView wv, final String text,
+            final int triesLeft, final BoolCallback cb) {
+        if (wv == null) {
+            cb.onResult(false);
+            return;
+        }
+        wv.requestFocus();
+        android.view.inputmethod.InputConnection ic = null;
+        try {
+            ic = wv.onCreateInputConnection(
+                    new android.view.inputmethod.EditorInfo());
+        } catch (Exception e) {
+            ic = null;
+        }
+        boolean ok = false;
+        if (ic != null) {
+            try {
+                ok = ic.commitText(text, 1);
+                try { ic.finishComposingText(); } catch (Exception e2) { /* abaikan */ }
+            } catch (Exception e) {
+                ok = false;
+            }
+        }
+        if (ok) {
+            cb.onResult(true);
+            return;
+        }
+        if (triesLeft <= 1) {
+            cb.onResult(false);
+            return;
+        }
+        final int rest = triesLeft - 1;
+        uiHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                typeViaIme(wv, text, rest, cb);
+            }
+        }, DiskusiLogic.IME_COMMIT_RETRY_MS);
+    }
+
+    /** v3.11: kirim KeyEvent Enter ASLI ke WebView (ACTION_DOWN +
+     *  ACTION_UP) — tombol Enter tepercaya seperti penekanan
+     *  keyboard fisik. Lexical menerima ini (driver memakai
+     *  keyboard.press('Enter')); KeyboardEvent JS sintetis
+     *  diabaikan (untrusted). [ctrl]=true = Control+Enter.
+     *  Kembalikan true bila salah satu event ditangani. */
+    private boolean dispatchEnterKey(WebView wv, boolean ctrl) {
+        if (wv == null) return false;
+        long now = SystemClock.uptimeMillis();
+        int meta = ctrl ? KeyEvent.META_CTRL_ON : 0;
+        KeyEvent down = new KeyEvent(now, now, KeyEvent.ACTION_DOWN,
+                KeyEvent.KEYCODE_ENTER, 0, meta);
+        KeyEvent up = new KeyEvent(now, now, KeyEvent.ACTION_UP,
+                KeyEvent.KEYCODE_ENTER, 0, meta);
+        boolean d = false;
+        boolean u = false;
+        try { d = wv.dispatchKeyEvent(down); } catch (Exception e) { /* abaikan */ }
+        try { u = wv.dispatchKeyEvent(up); } catch (Exception e) { /* abaikan */ }
+        return d || u;
+    }
+
+    /** Parse hitungan "0"/"1"/... dari JS (aman: bukan angka -> 0). */
+    private static int parseUserCount(String s) {
+        if (s == null) return 0;
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     /** Baca pesan asisten terakhir dari WebView panel instance ini.
@@ -1635,7 +1944,10 @@ public class DiskusiActivity extends Activity {
      *  MAX_SEND_ATTEMPTS percobaan total (1 kirim + 2 ulang) —
      *  tiap ulang memanaskan panel lagi (panel lain) sebelum
      *  mengirim. Baru sesudah itu gagal jujur dengan sebab benar
-     *  ("not-landed"), bukan kartu "Menjawab" yang menggantung. */
+     *  ("not-landed"), bukan kartu "Menjawab" yang menggantung.
+     *  v3.11: ulang "not-landed"/"type-failed" pindah KE DALAM
+     *  proses panel (finishOwnAttempt, strategi ketik berbeda
+     *  tiap ulang); ruangan hanya mengulang "timeout" IPC. */
     private void sendToPanel(final int index, final String text,
             final ResultCallback onResult) {
         sendToPanelAttempt(index, text, onResult, 1);
@@ -1663,9 +1975,11 @@ public class DiskusiActivity extends Activity {
                     onResult.onResult("not-ready");
                     return;
                 }
-                // Panel sempat dibangunkan (activity-nya ke depan) —
-                // kembalikan ruangan ini ke depan sebelum mengirim.
-                bringSelfToFront();
+                // v3.11 (R5): JANGAN bawa ruangan ke depan di sini —
+                // panel harus tetap di depan + FOKUS selama kirim
+                // berjalan (IME commitText butuh fokus dokumen).
+                // Ruangan dibawa kembali ke depan SESUDAH kirim
+                // selesai (di callback sendCommand di bawah).
                 PanelResult pr = resultFor(index);
                 pr.status = DiskusiLogic.STATUS_SENDING;
                 rebuildResultsStrip();
@@ -1674,6 +1988,11 @@ public class DiskusiActivity extends Activity {
                         new ResultCallback() {
                             @Override
                             public void onResult(String result) {
+                                // v3.11 (R5): kirim SELESAI — baru
+                                // sekarang ruangan kembali ke depan.
+                                // Panel sempat di depan + fokus selama
+                                // kirim (warm-up membangunkannya).
+                                bringSelfToFront();
                                 maybeRetrySend(index, text, onResult,
                                         attempt, result);
                             }
@@ -1682,13 +2001,18 @@ public class DiskusiActivity extends Activity {
         });
     }
 
-    /** v3.10: "not-landed" / "timeout" = kirim belum terbukti —
-     *  ulangi (maks MAX_SEND_ATTEMPTS) sesudah jeda singkat;
-     *  hasil lain diteruskan apa adanya. */
+    /** v3.10: "timeout" = kirim belum terbukti — ulangi (maks
+     *  MAX_SEND_ATTEMPTS) sesudah jeda singkat; hasil lain
+     *  diteruskan apa adanya.
+     *  v3.11: "not-landed" / "type-failed" TIDAK lagi diulang di
+     *  sini — panel SUDAH mengulang 3x sendiri di dalam prosesnya
+     *  (finishOwnAttempt) dengan STRATEGI KETIK BERBEDA tiap
+     *  ulang (IME -> execCommand/setter -> paste). Mengulang lagi
+     *  dari ruangan hanya mengulang cara yang sudah gagal. */
     private void maybeRetrySend(final int index, final String text,
             final ResultCallback onResult, final int attempt,
             String result) {
-        if (("not-landed".equals(result) || "timeout".equals(result))
+        if ("timeout".equals(result)
                 && attempt < DiskusiLogic.MAX_SEND_ATTEMPTS) {
             warmupHandler.postDelayed(new Runnable() {
                 @Override

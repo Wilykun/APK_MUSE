@@ -55,8 +55,36 @@ public final class DiskusiLogic {
 
     /** v3.10: kirim dikonfirmasi masuk ke chat panel — bila tidak
      *  masuk, kirim diulang sebanyak ini percobaan total (1 kirim
-     *  + 2 ulang) sebelum gagal jujur. */
+     *  + 2 ulang) sebelum gagal jujur.
+     *  v3.11: TIAP percobaan memakai STRATEGI KETIK BERBEDA
+     *  (sendStrategyForAttempt) — bukan mengulang cara yang sama
+     *  yang sudah gagal: 1 = IME commitText, 2 = execCommand /
+     *  native setter (menurut jenis komposer), 3 = paste. */
     public static final int MAX_SEND_ATTEMPTS = 3;
+
+    /** v3.11: strategi ketik percobaan ke-[attempt] (1-based).
+     *  "ime" = commitText lewat InputConnection WebView (padanan
+     *  keyboard.insertText driver — pengetikan tepercaya yang
+     *  diterima Lexical); "exec" = execCommand('insertText') untuk
+     *  Lexical / native setter untuk textarea; "paste" = event
+     *  paste ClipboardEvent. Percobaan > 3 memakai "paste". */
+    public static String sendStrategyForAttempt(int attempt) {
+        if (attempt <= 1) return "ime";
+        if (attempt == 2) return "exec";
+        return "paste";
+    }
+
+    /** v3.11: jeda antar pengecekan pesan pengguna sesudah Enter. */
+    public static final long SEND_VERIFY_POLL_MS = 300L;
+    /** v3.11: batas total menunggu pesan pengguna muncul sesudah
+     *  Enter sebelum percobaan dinyatakan "not-landed". */
+    public static final long SEND_VERIFY_TIMEOUT_MS = 3_000L;
+    /** v3.11: percobaan commitText IME sebelum menyerah ke
+     *  strategi berikut (InputConnection bisa null bila WebView
+     *  belum fokus). */
+    public static final int IME_COMMIT_RETRIES = 5;
+    /** v3.11: jeda antar percobaan commitText IME (ms). */
+    public static final long IME_COMMIT_RETRY_MS = 200L;
     /** v3.10: bila baca jawaban berulang mengembalikan jawaban
      *  LAMA yang sama (bukan jawaban baru) dan AI tidak sedang
      *  menjawab, sebanyak ini pengecekan berturut-turut lalu gagal
@@ -298,13 +326,36 @@ public final class DiskusiLogic {
         }
         if ("not-landed".equals(result)) {
             // v3.10: tombol kirim terklik / Enter terkirim, TAPI
-            // teks tidak muncul di chat panel (klik sintetis
-            // diabaikan halaman, kotak salah, halaman belum siap).
-            // Sudah dicoba ulang MAX_SEND_ATTEMPTS kali — jangan
-            // tandai "Menjawab", gagal jujur dengan sebab benar.
+            // teks tidak muncul di chat panel.
+            // v3.11: bukti "masuk" kini SATU-SATUNYA pesan pengguna
+            // BARU dengan teks yang sama muncul di chat (jumlah
+            // sebelum vs sesudah Enter). Sudah dicoba ulang
+            // MAX_SEND_ATTEMPTS kali dengan strategi ketik berbeda
+            // (IME -> execCommand/setter -> paste) — jangan tandai
+            // "Menjawab", gagal jujur dengan sebab benar.
             return panelName + ": pesan tidak masuk ke chat panel "
-                    + "sesudah " + MAX_SEND_ATTEMPTS + "x coba — buka tab "
+                    + "sesudah Enter (" + MAX_SEND_ATTEMPTS + "x coba, "
+                    + "strategi ketik berbeda) — buka tab "
                     + panelName + " dan kirim manual, lalu coba lagi.";
+        }
+        if ("type-failed".equals(result)) {
+            // v3.11: teks TIDAK MASUK ke editor Lexical — semua
+            // strategi ketik (IME commitText, execCommand, paste)
+            // gagal memperbarui model editor (baca-balik isi
+            // komposer tidak sama dengan teks). Bukan salah
+            // tombol kirim — teksnya sendiri tidak pernah ada
+            // di komposer.
+            return panelName + ": teks tidak masuk ke editor "
+                    + "Lexical sesudah " + MAX_SEND_ATTEMPTS + "x coba "
+                    + "— buka tab " + panelName + " dan kirim manual, "
+                    + "lalu coba lagi.";
+        }
+        if ("not-focused".equals(result)) {
+            // v3.11: WebView panel tidak bisa difokuskan saat
+            // mengirim — IME commitText butuh fokus dokumen.
+            return panelName + ": panel tidak fokus saat mengirim "
+                    + "— buka tab " + panelName + " dulu, lalu coba "
+                    + "lagi.";
         }
         if ("timeout".equals(result)) {
             return panelName + ": tidak merespons saat mengirim — coba "

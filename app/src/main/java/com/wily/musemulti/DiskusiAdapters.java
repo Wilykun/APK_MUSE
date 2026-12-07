@@ -8,30 +8,87 @@ package com.wily.musemulti;
  * MURNI Java (tanpa import Android) supaya bisa dites standalone.
  * Satu file ini satu-satunya tempat yang tahu DOM muse.ai.
  *
- * PERINGATAN — FRAGILE: selector di bawah adalah tebakan terbaik
- * dari struktur DOM umum (textarea / contenteditable, tombol kirim
- * ber-aria-label, wadah pesan asisten). Pemilik situs bisa mengubah
- * DOM kapan saja — kalau tombol "Kirim ke semua" berhenti bekerja,
- * kemungkinan besar DOM berubah, bukan aplikasinya yang rusak.
- * Fallback yang selalu tersedia: ketik manual di panel itu (panel
- * tetap WebView biasa). Perbaiki file ini dengan selector baru.
+ * v3.11 (7 Des 2026, verdict HP Wily ~16:01 WIB: panel Diskusi
+ * MASIH "AI engga mau balas" sesudah v3.10 — "cari di github coba
+ * atau fix bisa engga"): selector + cara kirim v3.7–v3.10 TERBUKTI
+ * SALAH dari riset GitHub (bukan tebakan):
+ *  - duclm1x1/Muse-Chat-MCP, muse-driver.mjs (driver Playwright
+ *    Chrome ASLI yang jalan — selector dipanen dari client JS /
+ *    HAR muse.ai): komposer = [data-lexical-editor="true"] —
+ *    LEXICAL contenteditable (framework editor Meta sendiri),
+ *    root [data-hatch-composer-root]; kirim = tombol Enter
+ *    (analytics "composer_enter_key") — TIDAK ADA tombol Send
+ *    ber-aria-label; stop = [data-testid=
+ *    "hatch-composer-stop-button"]; pesan = [data-message-item]
+ *    dengan data-message-role user|assistant.
+ *  - sunnycho100/ai-hub, docs/TEXT_INSERTION_RESEARCH.md +
+ *    satyakiabhijit/Kairo issue #28: execCommand('insertText')
+ *    GAGAL DIAM-DIAM pada editor Lexical/ProseMirror (teks
+ *    terlihat di DOM tapi model internal editor tidak berubah,
+ *    jadi pesan tidak bisa terkirim); textContent=... punya cacat
+ *    yang sama; event sintetis (KeyboardEvent/InputEvent) tidak
+ *    dipercaya editor (isTrusted=false) dan diabaikan.
+ *  - seed949/muse-multi-hp DiskusiAdapters.kt: cara yang SAMA
+ *    dengan v3.7–v3.10 kami (native setter / execCommand /
+ *    tombol aria-label Send, tanpa verifikasi kirim) — kena
+ *    tembok yang sama; BUKAN solusi.
+ *  - ldjx7/multi-agent-account-manager + SantuyBosque/AI-Office:
+ *    kirim lewat PROTOKOL NATIVE (jabat-tangan terenkripsi + soket
+ *    ke server Meta) — DILARANG Wily
+ *    (reverse-engineering tidak resmi, rawan flag). TIDAK DIPAKAI.
  *
- * Strategi (sama seperti seed949):
- *  - Cari kotak input dengan DAFTAR selector berurutan, ambil yang
- *    pertama yang terlihat (offsetParent != null).
- *  - Isi teks dengan native setter (textarea/input, supaya React
- *    mendeteksinya) atau execCommand('insertText') (contenteditable).
- *  - Kirim lewat tombol kirim (aria-label) kalau ketemu; kalau
- *    tidak, fallback tekan Enter di kotak input.
- *  - Baca pesan asisten terakhir dengan DAFTAR selector berurutan,
- *    ambil yang terakhir dan panjangnya >= 20 karakter.
- *  - Deteksi "sedang menjawab" lewat tombol Stop yang terlihat.
+ * AKAR MASALAH v3.10 (R1–R5, terbukti dari riset + kode + video):
+ *  (R1) Komposer muse.ai adalah LEXICAL contenteditable, bukan
+ *    textarea — "textarea pertama yang terlihat" bisa jadi kotak
+ *    yang salah (mis. input prehydration), dan execCommand pada
+ *    Lexical gagal diam-diam memperbarui model editor.
+ *  (R2) Penugasan textContent langsung hanya mengecat DOM — model Lexical
+ *    tetap kosong, tombol kirim tetap mati / teks hilang saat
+ *    re-render.
+ *  (R3) TIDAK ADA tombol Send ber-aria-label — klik kirim tidak
+ *    mengenai apa-apa, lalu jatuh ke KeyboardEvent Enter
+ *    SINTETIS yang diabaikan Lexical (untrusted + model kosong).
+ *  (R4) Konfirmasi kirim v3.10 punya FALSE POSITIVE:
+ *    "kotak kosong" membaca pemilih textarea pertama
+ *    (bukan kotak yang diketik) dan "ekor teks di teks seluruh halaman"
+ *    salah untuk komposer contenteditable — teks yang diketik
+ *    tapi BELUM terkirim memang sudah ada di DOM — jadi kirim
+ *    hantu "dikonfirmasi" dan kartu jadi "Menjawab" padahal AI
+ *    tidak pernah menerima apa-apa. KEDUANYA DIHAPUS di v3.11.
+ *  (R5) Balapan lintas proses: bringSelfToFront() jalan SEBELUM
+ *    kirim — activity panel dijeda (WebView tak fokus) tepat
+ *    saat JS kirim jalan.
+ *
+ * STRATEGI v3.11 (mengikuti driver di atas, disesuaikan ke
+ * WebView Android — TANPA CDP/debugger, TANPA protokol native):
+ *  - Cari komposer dengan URUTAN selector driver (Lexical dulu),
+ *    pilih kandidat terbaik (skor: di dalam composer root,
+ *    data-lexical-editor, urutan selector), tolak kotak di dalam
+ *    header/nav/search; wajib terlihat.
+ *  - Ketik lewat IME InputConnection (commitText) — padanan
+ *    WebView dari pengetikan tepercaya (keyboard.insertText
+ *    driver) — lalu execCommand, lalu native setter (textarea),
+ *    lalu paste; TIAP strategi DIVERIFIKASI dengan membaca balik
+ *    isi komposer (harus SAMA dengan teks terkirim). textContent
+ *    TIDAK PERNAH dihitung sebagai ketik berhasil.
+ *  - Kirim dengan KeyEvent Enter ASLI (dispatchKeyEvent di
+ *    DiskusiActivity, bukan KeyboardEvent JS); fallback klik
+ *    tombol TERAKHIR di [data-hatch-composer-action-slot] lalu
+ *    Control+Enter; tombol aria-label Send hanya jalan terakhir.
+ *  - "ok" HANYA bila pesan pengguna BARU dengan teks yang SAMA
+ *    PERSIS muncul sebagai [data-message-item][data-message-role
+ *    ="user"] (jumlah sebelum vs sesudah kirim). Kotak kosong /
+ *    tombol Stop / ekor teks di body TIDAK PERNAH cukup sendiri.
  *
  * Hasil JS selalu string sederhana:
- *  - send: "ok" | "ok-enter" | "no-input" | "error:<pesan>"
- *    (tidak ada "no-send": bila tombol kirim tidak ketemu, fallback
- *    tekan Enter dan hasilnya "ok-enter" — pengguna tetap bisa kirim
- *    manual di tab itu bila Enter pun tidak bekerja)
+ *  - focus: "ready" | "no-input" | "not-empty" | "error:<pesan>"
+ *  - type: "typed" | "failed" | "no-input" | "unsupported" |
+ *    "error:<pesan>" | "timeout" (dari Activity, bukan JS)
+ *  - composerText/kind: teks isi komposer / "textarea" |
+ *    "lexical" | "other" | "none"
+ *  - sendAction: "clicked" | "no-button" | "error:<pesan>"
+ *  - userMessageCount: jumlah pesan pengguna dengan teks itu
+ *    ("0", "1", ...)
  *  - readLast: teks pesan ("" kalau tidak ketemu)
  *  - isGenerating: "1" | "0"
  */
@@ -77,61 +134,299 @@ public final class DiskusiAdapters {
         return sb.toString();
     }
 
-    /** JS: isi kotak input dengan teks lalu kirim. */
-    public static String buildSendJs(String textJson,
-            String[] composer, String[] send) {
+    /**
+     * v3.11: pencari komposer BERSAMA — dipakai semua skrip kirim /
+     * baca komposer. Urutan selector = urutan driver muse-driver.mjs
+     * (duclm1x1/Muse-Chat-MCP): Lexical dulu, lalu textarea di dalam
+     * composer root, input prehydration, contenteditable di dalam
+     * root; selector lama (textarea sembarang / contenteditable /
+     * role=textbox) HANYA jalan terakhir. Kandidat DISKOR (bukan
+     * "pertama yang terlihat"): +10 bila di dalam
+     * [data-hatch-composer-root], +5 bila data-lexical-editor, +
+     * bonus urutan selector (selector awal = lebih spesifik).
+     * DITOLAK: kotak di dalam header/nav/banner/search (kotak
+     * pencari / navigasi bukan komposer chat), kotak tidak terlihat
+     * (offsetParent null / lebar 0 — ini yang menolak input
+     * prehydration yang tersembunyi bila editor Lexical ada).
+     * Kembalikan elemen komposer terbaik, atau null.
+     */
+    private static final String FIND_BOX_FN =
+            "function findBox(){"
+            + "var root=document.querySelector("
+            + "'[data-hatch-composer-root]');"
+            + "function bad(el){try{return !!el.closest("
+            + "'header,nav,[role=\"banner\"],[role=\"search\"],"
+            + "[data-testid*=\"search\" i]');}catch(e){return false;}}"
+            + "function vis(el){return !!el&&el.offsetParent!==null"
+            + "&&el.getBoundingClientRect().width>0;}"
+            + "var best=null,bestScore=-1;"
+            + "for(var i=0;i<COMPOSER.length;i++){"
+            + "var els=document.querySelectorAll(COMPOSER[i]);"
+            + "for(var j=0;j<els.length;j++){var el=els[j];"
+            + "if(!vis(el)||bad(el))continue;"
+            + "var s=(COMPOSER.length-i);"
+            + "if(root&&root.contains(el))s+=10;"
+            + "if(el.getAttribute&&el.getAttribute("
+            + "'data-lexical-editor')==='true')s+=5;"
+            + "if(s>bestScore){bestScore=s;best=el;}}}"
+            + "return best;}";
+
+    /** v3.11: samakan dua teks untuk verifikasi (sisi Java) —
+     *  spasi/baris baru dirapikan, lalu bandingkan persis. Dipakai
+     *  DiskusiActivity untuk membandingkan isi komposer hasil baca
+     *  balik dengan teks yang dikirim. */
+    public static boolean sameText(String a, String b) {
+        if (a == null || b == null) return false;
+        String na = a.replaceAll("\\s+", " ").trim();
+        String nb = b.replaceAll("\\s+", " ").trim();
+        return na.equals(nb);
+    }
+
+    /**
+     * v3.11: JS fokus editor + kosongkan + letakkan kursor di akhir.
+     * Dipanggil SEBELUM mengetik (jalur IME commitText maupun JS):
+     * IME butuh editor fokus + seleksi, execCommand butuh fokus.
+     * Textarea: nilai dikosongkan lewat native setter + event
+     * input. Contenteditable: select-all + execCommand('delete')
+     * (perintah edit ASLI, bukan textContent — Lexical
+     * memperbaruinya lewat modelnya) lalu Range collapse ke akhir.
+     * Hasil: "ready" | "no-input" | "not-empty" (gagal kosongkan —
+     * mengetik akan menempel, jadi percobaan gagal jujur) |
+     * "error:<pesan>".
+     */
+    public static String museFocusEditorScript() {
         return "(function(){"
-                + "var TEXT=" + textJson + ";"
-                + "var COMPOSER=" + quoteArray(composer) + ";"
-                + "var SEND=" + quoteArray(send) + ";"
-                + "function vis(el){return !!el && el.offsetParent!==null;}"
+                + "var COMPOSER=" + quoteArray(MUSE_COMPOSER) + ";"
+                + FIND_BOX_FN
                 + "try{"
-                + "var box=null;"
-                + "for(var i=0;i<COMPOSER.length;i++){"
-                + "var els=document.querySelectorAll(COMPOSER[i]);"
-                + "for(var j=0;j<els.length;j++){if(vis(els[j])){box=els[j];break;}}"
-                + "if(box)break;"
-                + "}"
+                + "var box=findBox();"
                 + "if(!box)return 'no-input';"
                 + "box.focus();"
                 + "if(box.tagName==='TEXTAREA'||box.tagName==='INPUT'){"
-                + "var proto=box.tagName==='TEXTAREA'?window.HTMLTextAreaElement.prototype:window.HTMLInputElement.prototype;"
-                + "var setter=Object.getOwnPropertyDescriptor(proto,'value').set;"
-                + "setter.call(box,TEXT);"
+                + "var proto=box.tagName==='TEXTAREA'"
+                + "?window.HTMLTextAreaElement.prototype"
+                + ":window.HTMLInputElement.prototype;"
+                + "var setter=Object.getOwnPropertyDescriptor("
+                + "proto,'value').set;"
+                + "setter.call(box,'');"
+                + "try{box.dispatchEvent(new InputEvent('input',"
+                + "{bubbles:true}));}catch(e){"
+                + "try{box.dispatchEvent(new Event('input',"
+                + "{bubbles:true}));}catch(e2){}}"
+                + "try{box.setSelectionRange(0,0);}catch(e){}"
                 + "}else{"
-                + "try{document.execCommand('selectAll',false,null);}catch(e){}"
-                + "var okIns=false;"
-                + "try{okIns=document.execCommand('insertText',false,TEXT);}catch(e){}"
-                + "if(!okIns){box.textContent=TEXT;}"
+                + "try{var sel=window.getSelection();"
+                + "sel.selectAllChildren(box);}catch(e){}"
+                + "try{document.execCommand('delete',false,null);}"
+                + "catch(e){}"
+                + "try{var sel2=window.getSelection();"
+                + "var r=document.createRange();"
+                + "r.selectNodeContents(box);r.collapse(false);"
+                + "sel2.removeAllRanges();sel2.addRange(r);}"
+                + "catch(e){}"
                 + "}"
-                + "box.dispatchEvent(new Event('input',{bubbles:true}));"
-                + "box.dispatchEvent(new Event('change',{bubbles:true}));"
-                + "for(var k=0;k<SEND.length;k++){"
-                + "var btns=document.querySelectorAll(SEND[k]);"
-                + "for(var m=0;m<btns.length;m++){var b=btns[m];"
-                + "if(vis(b)&&!b.disabled){b.click();return 'ok';}}"
-                + "}"
-                + "var ev=new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true});"
-                + "box.dispatchEvent(ev);"
-                + "return 'ok-enter';"
+                + "var t='';"
+                + "if(box.tagName==='TEXTAREA'||box.tagName==='INPUT'){"
+                + "t=box.value||'';"
+                + "}else{t=box.innerText||box.textContent||'';}"
+                + "if(t.trim().length>0)return 'not-empty';"
+                + "return 'ready';"
                 + "}catch(e){return 'error:'+(e&&e.message?e.message:'unknown');}"
                 + "})()";
     }
 
+    /** v3.11: JS baca isi komposer (teks saja) — dipakai verifikasi
+     *  baca-balik sesudah mengetik: isi HARUS sama dengan teks yang
+     *  dikirim, kalau tidak strategi ketik itu GAGAL (bukan
+     *  "terkirim"). "" bila komposer tidak ketemu. */
+    public static String museComposerTextScript() {
+        return "(function(){"
+                + "var COMPOSER=" + quoteArray(MUSE_COMPOSER) + ";"
+                + FIND_BOX_FN
+                + "try{"
+                + "var box=findBox();"
+                + "if(!box)return '';"
+                + "if(box.tagName==='TEXTAREA'||box.tagName==='INPUT'){"
+                + "return box.value||'';"
+                + "}"
+                + "return box.innerText||box.textContent||'';"
+                + "}catch(e){return '';}"
+                + "})()";
+    }
+
+    /** v3.11: JS jenis komposer — "textarea" (TEXTAREA/INPUT),
+     *  "lexical" (data-lexical-editor=true), "other"
+     *  (contenteditable lain), "none" (tidak ketemu). Dipakai
+     *  DiskusiActivity memilih strategi ketik percobaan ke-2:
+     *  textarea -> native setter, Lexical -> execCommand. */
+    public static String museComposerKindScript() {
+        return "(function(){"
+                + "var COMPOSER=" + quoteArray(MUSE_COMPOSER) + ";"
+                + FIND_BOX_FN
+                + "try{"
+                + "var box=findBox();"
+                + "if(!box)return 'none';"
+                + "if(box.tagName==='TEXTAREA'||box.tagName==='INPUT')"
+                + "return 'textarea';"
+                + "if(box.getAttribute&&box.getAttribute("
+                + "'data-lexical-editor')==='true')return 'lexical';"
+                + "return 'other';"
+                + "}catch(e){return 'none';}"
+                + "})()";
+    }
+
+    /**
+     * v3.11: JS ketik teks ke komposer dengan SATU strategi.
+     * strategy: "exec" | "setter" | "paste".
+     *  - "exec": textarea/input -> native setter (execCommand tidak
+     *    andal di sana); contenteditable -> select-all +
+     *    execCommand('insertText') + event input. (ai-hub: "Good"
+     *    untuk contenteditable, TAPI Kairo #28 membuktikan bisa
+     *    gagal diam-diam pada Lexical — makanya hasilnya SELALU
+     *    diverifikasi baca-balik di bawah.)
+     *  - "setter": textarea/input saja via native setter +
+     *    InputEvent('input') (jalur React yang benar); pada
+     *    contenteditable kembalikan "unsupported" — JANGAN paksa
+     *    setter ke Lexical.
+     *  - "paste": ClipboardEvent('paste') dengan DataTransfer
+     *    text/plain (jalur paste yang ditangani Lexical sebagai
+     *    SATU update state React — ai-hub: fallback universal;
+     *    wingman-x: paste menggantikan execCommand sebagai jalur
+     *    utama untuk Lexical). Event sintetis paste BISA diabaikan
+     *    editor — verifikasi baca-balik yang menentukan.
+     * Hasil: "typed" HANYA bila isi komposer sesudah ketik SAMA
+     * dengan teks (baca balik); "failed" bila tidak sama / insert
+     * gagal; "no-input" bila komposer tidak ketemu; "unsupported"
+     * bila strategi tidak berlaku untuk jenis komposer ini.
+     * TIDAK ADA penugasan textContent langsung di sini — itu hanya mengecat
+     * DOM tanpa memperbarui model Lexical (R2) dan TIDAK PERNAH
+     * dihitung sebagai ketik berhasil.
+     */
+    public static String museTypeScript(String text, String strategy) {
+        String strat = strategy == null ? "exec" : strategy;
+        return "(function(){"
+                + "var TEXT=" + jsonQuote(text) + ";"
+                + "var STRAT=" + jsonQuote(strat) + ";"
+                + "var COMPOSER=" + quoteArray(MUSE_COMPOSER) + ";"
+                + FIND_BOX_FN
+                + "function norm(s){"
+                + "return (s||'').replace(/\\s+/g,' ').trim();}"
+                + "function boxText(box){"
+                + "if(box.tagName==='TEXTAREA'||box.tagName==='INPUT')"
+                + "return box.value||'';"
+                + "return box.innerText||box.textContent||'';}"
+                + "function fireInput(box){"
+                + "try{box.dispatchEvent(new InputEvent('input',"
+                + "{bubbles:true}));}catch(e){"
+                + "try{box.dispatchEvent(new Event('input',"
+                + "{bubbles:true}));}catch(e2){}}}"
+                + "function nativeSet(box){"
+                + "var proto=box.tagName==='TEXTAREA'"
+                + "?window.HTMLTextAreaElement.prototype"
+                + ":window.HTMLInputElement.prototype;"
+                + "var setter=Object.getOwnPropertyDescriptor("
+                + "proto,'value').set;"
+                + "setter.call(box,TEXT);"
+                + "fireInput(box);}"
+                + "try{"
+                + "var box=findBox();"
+                + "if(!box)return 'no-input';"
+                + "box.focus();"
+                + "var isTa=box.tagName==='TEXTAREA'"
+                + "||box.tagName==='INPUT';"
+                + "if(STRAT==='setter'){"
+                + "if(!isTa)return 'unsupported';"
+                + "nativeSet(box);"
+                + "}else if(STRAT==='paste'){"
+                + "var dt=null;"
+                + "try{dt=new DataTransfer();"
+                + "dt.setData('text/plain',TEXT);}catch(e){}"
+                + "try{var ev=new ClipboardEvent('paste',"
+                + "{bubbles:true,cancelable:true,clipboardData:dt});"
+                + "box.dispatchEvent(ev);}catch(e){}"
+                + "fireInput(box);"
+                + "}else{"
+                + "if(isTa){nativeSet(box);}"
+                + "else{"
+                + "try{document.execCommand('selectAll',false,null);}"
+                + "catch(e){}"
+                + "var okIns=false;"
+                + "try{okIns=document.execCommand('insertText',false,TEXT);}"
+                + "catch(e){}"
+                + "if(!okIns)return 'failed';"
+                + "fireInput(box);"
+                + "}"
+                + "}"
+                + "if(norm(boxText(box))===norm(TEXT))return 'typed';"
+                + "return 'failed';"
+                + "}catch(e){return 'error:'+(e&&e.message?e.message:'unknown');}"
+                + "})()";
+    }
+
+    /**
+     * v3.11: JS klik tombol kirim — tombol TERAKHIR yang terlihat +
+     * aktif di [data-hatch-composer-action-slot] (jalur fallback
+     * driver muse-driver.mjs), lalu aria-label Send/Kirim,
+     * type=submit sebagai jalan terakhir. "clicked" | "no-button".
+     * Dipakai HANYA bila KeyEvent Enter asli tidak ditangani
+     * WebView — sebelum itu Activity mengirim Control+Enter asli.
+     */
+    public static String museSendActionScript() {
+        return "(function(){"
+                + "var SELS=" + quoteArray(MUSE_SEND) + ";"
+                + "try{"
+                + "for(var i=0;i<SELS.length;i++){"
+                + "var btns=document.querySelectorAll(SELS[i]);"
+                + "for(var j=btns.length-1;j>=0;j--){var b=btns[j];"
+                + "if(b.offsetParent!==null&&!b.disabled){"
+                + "b.click();return 'clicked';}}"
+                + "}"
+                + "return 'no-button';"
+                + "}catch(e){return 'error:'+(e&&e.message?e.message:'unknown');}"
+                + "})()";
+    }
+
+    /**
+     * v3.11: JS hitung pesan PENGGUNA dengan teks yang dikirim —
+     * SATU-SATUNYA bukti kirim yang dihitung. Menghitung elemen
+     * [data-message-item][data-message-role="user"] yang teksnya
+     * (spasi dirapikan) MENGANDUNG teks terkirim — label "You:"
+     * di depan pesan tidak menggagalkan hitungan. Kembalikan jumlah
+     * sebagai string ("0", "1", ...). DiskusiActivity membandingkan
+     * jumlah SEBELUM vs SESUDAH Enter: "ok" HANYA bila jumlah
+     * bertambah.
+     * SENGAJA TIDAK ADA di sini (false positive v3.10 yang
+     * DIHAPUS): kotak kosong saja, tombol Stop saja, ekor teks di
+     * teks seluruh halaman (teks yang diketik tapi belum
+     * terkirim memang sudah ada di DOM komposer contenteditable).
+     * Bila DOM tidak punya [data-message-item] sama sekali,
+     * hasilnya "0" — tidak pernah ditebak dari body.
+     */
+    public static String museUserMessageCountScript(String sentText) {
+        return "(function(){"
+                + "var TEXT=" + jsonQuote(sentText) + ";"
+                + "function norm(s){"
+                + "return (s||'').replace(/\\s+/g,' ').trim();}"
+                + "try{"
+                + "var want=norm(TEXT);"
+                + "if(!want)return '0';"
+                + "var els=document.querySelectorAll("
+                + "'[data-message-item][data-message-role=\"user\"]');"
+                + "var n=0;"
+                + "for(var i=0;i<els.length;i++){"
+                + "var t=norm(els[i].innerText||els[i].textContent||'');"
+                + "if(t.indexOf(want)>=0)n++;}"
+                + "return String(n);"
+                + "}catch(e){return '0';}"
+                + "})()";
+    }
+
     /** JS: teks pesan asisten TERAKHIR, atau "".
-     *  v3.9 (BUKTI HP v3.8: kartu cuma "Menjawab" + "—" — baca
-     *  jawaban tidak pernah berhasil): sesudah daftar selector
-     *  (jalur utama), ada FALLBACK blok teks TERDALAM — 60
-     *  kandidat terakhir di halaman, diambil yang paling bawah,
-     *  yang terlihat, bukan wadah chat utuh (punya anak blok
-     *  teks), bukan kotak input / header / nav / footer. Tanpa
-     *  fallback ini, DOM yang berubah sedikit saja membuat baca
-     *  selalu "" dan poll tidak pernah selesai. Hanya MEMBACA
-     *  teks jawaban — bukan mengirim / mengubah apa pun.
-     *  JUJUR: fallback membaca blok teks terakhir yang terlihat;
-     *  jawaban yang terpecah jadi beberapa paragraf bisa terbaca
-     *  hanya paragraf terakhirnya — buka tab panel untuk jawaban
-     *  lengkap. */
+     *  v3.9: fallback blok teks terdalam (60 kandidat terakhir).
+     *  v3.11: selector utama = [data-message-item]
+     *  [data-message-role="assistant"] (driver muse-driver.mjs) —
+     *  selector lama tetap sebagai jalan berikut + fallback blok
+     *  terdalam tetap ada. Hanya MEMBACA teks jawaban. */
     public static String buildReadJs(String[] messageSelectors) {
         return "(function(){"
                 + "var SELS=" + quoteArray(messageSelectors) + ";"
@@ -189,102 +484,65 @@ public final class DiskusiAdapters {
             "button[aria-label*='Berhenti' i]"
     };
 
-    /** Selector Muse (muse.ai). */
+    /**
+     * v3.11: selector komposer muse.ai — URUTAN driver
+     * muse-driver.mjs (duclm1x1/Muse-Chat-MCP), dipanen dari
+     * client JS / HAR muse.ai. [data-lexical-editor="true"] DULU
+     * (komposer ASLI = Lexical contenteditable); lalu textarea di
+     * dalam composer root; input prehydration (fallback driver —
+     * biasanya tersembunyi, ditolak findBox bila tak terlihat);
+     * contenteditable di dalam root; selector lama HANYA jalan
+     * terakhir bila DOM berubah.
+     */
     private static final String[] MUSE_COMPOSER = {
+            "[data-lexical-editor=\"true\"]",
+            "[data-hatch-composer-root] textarea",
+            "[data-hatch-composer-prehydration-input]",
+            "[data-hatch-composer-root] [contenteditable=\"true\"]",
             "textarea",
             "[contenteditable='true']",
             "div[role='textbox']"
     };
 
+    /**
+     * v3.11: tombol kirim — TIDAK ADA tombol Send ber-aria-label
+     * di muse.ai (driver: kirim = Enter). Urutan: tombol di action
+     * slot dulu, aria-label Send/Kirim + type=submit HANYA jalan
+     * terakhir.
+     */
     private static final String[] MUSE_SEND = {
+            "[data-hatch-composer-action-slot] button",
             "button[aria-label*='Send' i]",
             "button[aria-label*='Kirim' i]",
             "button[type='submit']"
     };
 
+    /** v3.11: pesan asisten — data-message-item dulu (driver). */
     private static final String[] MUSE_MESSAGES = {
+            "[data-message-item][data-message-role=\"assistant\"]",
             "[class*='assistant']"
     };
 
+    /** v3.11: tombol Stop — testid dulu (driver). */
     private static final String[] MUSE_STOP = {
+            "[data-testid=\"hatch-composer-stop-button\"]",
             "button[aria-label*='Stop' i]"
     };
-
-    /** JS kirim teks ke panel Muse. */
-    public static String museSendScript(String text) {
-        return buildSendJs(jsonQuote(text), MUSE_COMPOSER, MUSE_SEND);
-    }
-
-    /** v3.10: konfirmasi kirim — "1" bila pesan benar-benar masuk
-     *  ke chat panel, "0" bila tidak. Bukti masuk: (a) tombol Stop
-     *  terlihat (AI sedang menjawab), atau (b) kotak chat SUDAH
-     *  KOSONG (teks meninggalkan kotak = terkirim — React
-     *  mengosongkan kotak saat kirim), atau (c) ekor teks terkirim
-     *  (60 karakter terakhir — itu pesan pengguna, karena
-     *  buildSendText menaruh pesan pengguna paling akhir) muncul
-     *  di teks halaman. "0" bila teks masih duduk di kotak chat
-     *  (klik sintetis diabaikan / kotak salah) atau tidak ditemukan
-     *  di mana pun. Ini akar bug v3.9: buildSendJs mengembalikan
-     *  'ok' begitu tombol terklik, tanpa memeriksa pesan masuk
-     *  atau tidak — kartu jadi "Menjawab" padahal AI tidak pernah
-     *  menerima apa-apa. Hanya membaca keberadaan/isi kotak input
-     *  + tombol Stop + teks halaman untuk mencocokkan teks yang
-     *  BARU SAJA dikirim aplikasi sendiri — bukan membaca isi
-     *  chat pengguna. */
-    public static String museSentCheckScript(String sentText) {
-        String tail = sentText == null ? "" : sentText;
-        if (tail.length() > 60) {
-            tail = tail.substring(tail.length() - 60);
-        }
-        tail = tail.replaceAll("\\s+", " ").trim();
-        String esc = jsonQuote(tail);
-        return "(function(){"
-                + "try{"
-                + "var t=" + esc + ";"
-                + "var btns=document.querySelectorAll('button');"
-                + "for(var i=0;i<btns.length;i++){var b=btns[i];"
-                + "if(b.offsetParent!==null){"
-                + "var l=(b.getAttribute('aria-label')"
-                + "||b.textContent||'').toLowerCase();"
-                + "if(l.indexOf('stop')>=0"
-                + "||l.indexOf('berhenti')>=0)return '1';}}"
-                + "var norm=function(s){"
-                + "return (s||'').replace(/\\s+/g,' ').trim();};"
-                + "var comp=null;"
-                + "var ta=document.querySelector('textarea');"
-                + "if(ta&&ta.offsetParent!==null)comp=ta.value;"
-                + "var ce=document.querySelector("
-                + "'[contenteditable=\"true\"]');"
-                + "if(comp==null&&ce&&ce.offsetParent!==null)"
-                + "comp=ce.textContent;"
-                + "if(comp!=null&&t&&t.length>=3"
-                + "&&norm(comp).indexOf(t)>=0)return '0';"
-                + "if(comp!=null&&norm(comp).length===0)return '1';"
-                + "if(t&&t.length>=3){"
-                + "var body=norm(document.body"
-                + "?document.body.innerText:'');"
-                + "return body.indexOf(t)>=0?'1':'0';}"
-                + "return comp!=null?'1':'0';"
-                + "}catch(e){return '0';}"
-                + "})()";
-    }
 
     /**
      * v3.8: JS cek panel SIAP dikirimi — "1" bila ada kotak input
      * chat yang terlihat, "0" bila tidak (halaman belum dimuat /
-     * belum login / DOM berubah). Hanya membaca KEBERADAAN elemen —
-     * tidak membaca isi chat. Dipakai warm-up sebelum kirim
-     * (CMD_READY).
+     * belum login / DOM berubah). v3.11: memakai findBox yang sama
+     * (Lexical dulu, tolak header/nav/search). Hanya membaca
+     * KEBERADAAN elemen — tidak membaca isi chat. Dipakai warm-up
+     * sebelum kirim (CMD_READY).
      */
     public static String museInputReadyScript() {
         return "(function(){"
                 + "var COMPOSER=" + quoteArray(MUSE_COMPOSER) + ";"
-                + "function vis(el){return !!el && el.offsetParent!==null;}"
+                + FIND_BOX_FN
                 + "try{"
-                + "for(var i=0;i<COMPOSER.length;i++){"
-                + "var els=document.querySelectorAll(COMPOSER[i]);"
-                + "for(var j=0;j<els.length;j++){if(vis(els[j]))return '1';}}"
-                + "return '0';"
+                + "return findBox()!==null?'1':'0';"
                 + "}catch(e){return '0';}"
                 + "})()";
     }
@@ -292,23 +550,16 @@ public final class DiskusiAdapters {
     /**
      * v3.8: JS baca DRAF di kotak input panel — teks yang pengguna
      * ketik sendiri di kotak chat panel tapi belum terkirim,
-     * dipotong 2000 karakter, "" bila kosong. Hanya membaca KOTAK
-     * INPUT — bukan isi chat/pesan. Dipakai saat KIRIM ditekan
-     * dengan kolom diskusi kosong: draf dipindah ke kolom diskusi
-     * supaya pengguna tidak ditegur toast sesudah mengetik di kotak
-     * yang salah.
+     * dipotong 2000 karakter, "" bila kosong. v3.11: memakai
+     * findBox yang sama. Hanya membaca KOTAK INPUT — bukan isi
+     * chat/pesan.
      */
     public static String museComposerDraftScript() {
         return "(function(){"
                 + "var COMPOSER=" + quoteArray(MUSE_COMPOSER) + ";"
-                + "function vis(el){return !!el && el.offsetParent!==null;}"
+                + FIND_BOX_FN
                 + "try{"
-                + "var box=null;"
-                + "for(var i=0;i<COMPOSER.length;i++){"
-                + "var els=document.querySelectorAll(COMPOSER[i]);"
-                + "for(var j=0;j<els.length;j++){if(vis(els[j])){box=els[j];break;}}"
-                + "if(box)break;"
-                + "}"
+                + "var box=findBox();"
                 + "if(!box)return '';"
                 + "var t='';"
                 + "if(box.tagName==='TEXTAREA'||box.tagName==='INPUT'){"
