@@ -274,26 +274,6 @@ public final class DiskusiLogic {
      *  panel yang mati ketahuan SEBELUM pengguna menekan KIRIM. */
     public static final long KEEPALIVE_MS = 30_000L;
 
-    // ---------- Status koneksi panel (strip "PANEL TERHUBUNG",
-    // v3.12 — Ruangan Virtual) ----------
-
-    public static final int CONN_UNKNOWN = 0;
-    public static final int CONN_LIVE = 1;
-    public static final int CONN_WARMING = 2;
-    public static final int CONN_DEAD = 3;
-    public static final int CONN_NOT_LOGGED_IN = 4;
-
-    /** Label status koneksi untuk strip panel ("Terhubung", dst). */
-    public static String connLabel(int conn) {
-        switch (conn) {
-            case CONN_LIVE: return "Terhubung";
-            case CONN_WARMING: return "Menyiapkan…";
-            case CONN_DEAD: return "Mati";
-            case CONN_NOT_LOGGED_IN: return "Belum login";
-            default: return "—";
-        }
-    }
-
     // ---------- Status per panel (kartu hasil) ----------
 
     public static final int STATUS_QUEUE = 0;
