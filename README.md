@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Muse_Multi-v3.16-4ADE80?style=for-the-badge&logo=android" alt="Muse Multi v3.16">
+  <img src="https://img.shields.io/badge/Muse_Multi-v3.17-4ADE80?style=for-the-badge&logo=android" alt="Muse Multi v3.17">
   <img src="https://img.shields.io/badge/Android-21%2B-3DDC84?style=for-the-badge&logo=android" alt="Android 21+">
   <img src="https://img.shields.io/badge/Target_SDK-28-2563EB?style=for-the-badge" alt="Target SDK 28">
   <a href="https://github.com/Wilykun/APK_MUSE/actions/workflows/build-apk.yml"><img src="https://github.com/Wilykun/APK_MUSE/actions/workflows/build-apk.yml/badge.svg" alt="Build APK"></a>
@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Wilykun/APK_MUSE/releases/download/v3.16/Muse-Multi-v3.16-release.apk"><img src="https://img.shields.io/badge/Download-APK_v3.16-4ADE80?style=for-the-badge&logo=android" alt="Download APK v3.16"></a>
+  <a href="https://github.com/Wilykun/APK_MUSE/releases/download/v3.17/Muse-Multi-v3.17-release.apk"><img src="https://img.shields.io/badge/Download-APK_v3.17-4ADE80?style=for-the-badge&logo=android" alt="Download APK v3.17"></a>
   <a href="https://github.com/Wilykun/APK_MUSE/releases/latest"><img src="https://img.shields.io/badge/Releases-Lihat_Terbaru-2563EB?style=for-the-badge&logo=github" alt="Lihat Release Terbaru"></a>
 </p>
 
@@ -32,11 +32,11 @@
 
 |  |  |
 |---|---|
-| **Versi terbaru** | v3.16 |
+| **Versi terbaru** | v3.17 |
 | **Ukuran** | ±12 MB |
 | **Android** | 21+ • Target SDK 28 |
 | **Paket** | `com.wily.musemulti` |
-| **SHA-256** | `7c74470036e800a58d3fbb8feea3cabd07e258fcd019037e3f6d617f570037c0` |
+| **SHA-256** | `e83b51674dc5f9de548d00cdd84d434fe73c564541d63298b0a72bb2c060776d` |
 
 ## Fitur
 
@@ -72,7 +72,7 @@
 
 ## Cara install
 
-1. Download APK v3.16 di atas
+1. Download APK v3.17 di atas
 2. Izinkan "Install dari sumber tak dikenal" di HP
 3. Ketuk APK → Install
 4. Update ke versi baru: install langsung menimpa versi lama, **login tidak hilang** (jangan uninstall dulu)
@@ -130,6 +130,7 @@ Box **Token Gratis** di Statistik = total semua akun login; box **Total Token Ta
 
 | Versi | Tanggal | Yang baru |
 |---|---|---|
+| **v3.17** | 12 Des 2026 | Status login akurat + realtime (hatch_sess + StateStore + auth/check) + auto-token realtime |
 | **v3.16** | 7 Des 2026 | TRANSKRIP DISKUSI + input/KIRIM + MINTA DIKOREKSI/ESTAFET/KONTEKS dihapus; chip tab tetap |
 | **v3.15** | 7 Des 2026 | Terminal log hacker di halaman VPN + semua server VPNGate tampil |
 | **v3.14** | 7 Des 2026 | Halaman Ruangan Virtual dihapus, kembali ke Ruangan Diskusi; chip pindah tab tetap |
