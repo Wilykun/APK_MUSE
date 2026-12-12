@@ -7,7 +7,6 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.SharedPreferences;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.text.InputFilter;
@@ -225,7 +224,7 @@ public class DiskusiActivity extends Activity {
     private boolean isPanelLoggedIn(int index) {
         if (index < 0 || index >= profileCount) return false;
         try {
-            SharedPreferences pr = MainActivity.profilePrefs(
+            StateStore pr = MainActivity.profilePrefs(
                     this, index + 1);
             return LoginStatus.isProfileLoggedIn(
                     pr.getString(MainActivity.KEY_COOKIES, ""),
@@ -293,8 +292,7 @@ public class DiskusiActivity extends Activity {
 
         // v3.7: generasi daftar profil saat panel ini dibuat (lihat
         // onResume — bila berubah, panel menutup sendiri).
-        createdGeneration = getSharedPreferences(
-                MainActivity.PREF_SETTINGS, MODE_PRIVATE)
+        createdGeneration = MainActivity.settingsPrefs(this)
                 .getInt(MainActivity.KEY_PROFILE_GEN, 0);
 
         profileCount = Math.min(MainActivity.getProfileCount(this),
@@ -342,8 +340,7 @@ public class DiskusiActivity extends Activity {
         // v3.7: daftar profil berubah saat dijeda (hapus profil, id
         // bergeser) -> tutup panel ini, jangan tampilkan profil
         // yang salah.
-        int gen = getSharedPreferences(MainActivity.PREF_SETTINGS,
-                MODE_PRIVATE).getInt(MainActivity.KEY_PROFILE_GEN, 0);
+        int gen = MainActivity.settingsPrefs(this).getInt(MainActivity.KEY_PROFILE_GEN, 0);
         if (createdGeneration >= 0 && gen != createdGeneration) {
             Toast.makeText(this,
                     "Daftar profil berubah — Ruangan Diskusi ditutup "

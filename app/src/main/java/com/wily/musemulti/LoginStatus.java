@@ -74,6 +74,30 @@ package com.wily.musemulti;
  *  3. Migrasi v1.5: reset SEMUA profil ke BELUM LOGIN (hapus cookie
  *     tersimpan + flag lama), karena hitungan login v1.1-v1.4 terbukti
  *     tidak bisa dipercaya dan Wily memastikan belum ada yang login.
+ *
+ * PERBAIKAN v3.17 (laporan Wily 12 Des 2026 ~11:59 WIB: akun 3 SUDAH
+ * login tapi bacaan masih "login"/BELUM LOGIN) — kelas false-negative
+ * yang sudah diramalkan javadoc v1.4 di atas BENAR-BENAR terjadi:
+ * nama cookie sesi muse.ai yang sebenarnya adalah "hatch_sess"
+ * (token sesi HttpOnly), ditemani "hatch_gw" (routing gateway),
+ * "hatch_native_auth_device" (UUID perangkat) dan "datr" (verifikasi
+ * perangkat Meta). Bukti dari proyek Muse lain yang dicek 12 Des
+ * 2026: seekstars306/muse-launcher (indikator status login via
+ * cookie hatch_sess "without false positives"), Nbill27/
+ * muse-opencode + ninhpn1337/MuseAI_Gateway (daftar cookie sesi
+ * yang sama), dragonked2/alphacode (hatch_sess HttpOnly, validasi
+ * POST /api/auth/check). Heuristik lama MELESETKAN semuanya:
+ * "hatch_sess" mengandung "sess" bukan "session" (tidak cocok
+ * penanda mana pun), "hatch_native_auth_device" mengandung "auth"
+ * tapi ditolak duluan oleh pengecualian "device". Jadi
+ * authCookieCount bisa 0 untuk sesi yang BENAR-BENAR login dan
+ * isProfileLoggedIn false walau flag halaman true. Perbaikan:
+ * penanda eksplisit "hatch_sess" (cookie sesi definitif). Dua
+ * sinyal AND v1.5 TETAP dipertahankan (flag halaman + cookie) —
+ * hatch_sess saja tidak membalik status tanpa bukti halaman,
+ * supaya false-positive v1.5 tidak kembali. "hatch_gw"/
+ * "hatch_native_auth_device"/"datr" SENGAJA tidak dihitung:
+ * routing/UUID perangkat bukan bukti login.
  */
 public final class LoginStatus {
 
@@ -87,8 +111,11 @@ public final class LoginStatus {
     // "session"/"auth"/"token"/"login" = nama sesi login pada umumnya;
     // "logged_in" = cookie penanda "sudah login" (ejaan double-g, tidak
     // mengandung substring "login" — "logged_out" tetap dikecualikan
-    // duluan di daftar anonim di bawah, jadi tidak akan lolos).
+    // duluan di daftar anonim di bawah, jadi tidak akan lolos);
+    // "hatch_sess" (v3.17) = cookie sesi muse.ai yang SEBENARNYA
+    // (HttpOnly) — tanpa penanda ini sesi login asli terhitung 0.
     private static final String[] AUTH_MARKERS = {
+            "hatch_sess",
             "session", "auth", "token", "login", "logged_in", "loggedin",
             "clerk", "supabase", "sb-", "__secure"
     };
@@ -240,5 +267,71 @@ public final class LoginStatus {
      *  bernilai token. Salah satu tidak terpenuhi = BELUM LOGIN. */
     public static boolean isProfileLoggedIn(String stored, boolean loginConfirmed) {
         return loginConfirmed && authCookieCount(stored) > 0;
+    }
+
+    /** True bila string cookie mengandung cookie sesi muse.ai
+     *  "hatch_sess" bernilai token. Dipakai gerbang validasi server
+     *  (POST /api/auth/check): tanpa cookie sesi, tidak ada yang
+     *  bisa divalidasi — jangan menebak. */
+    public static boolean hasSessionCookie(String stored) {
+        if (stored == null || stored.trim().isEmpty()) return false;
+        for (String part : stored.split(";")) {
+            String t = part.trim();
+            int eq = t.indexOf('=');
+            if (eq <= 0) continue;
+            String name = t.substring(0, eq).trim()
+                    .toLowerCase(java.util.Locale.ROOT);
+            if (name.equals("hatch_sess")
+                    && isAuthCookieValue(t.substring(eq + 1).trim())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ---- Sinyal halaman TIGA keadaan (v3.17) ----
+    // JS di BrowserActivity mengembalikan:
+    //   "2" = komposer chat terlihat ([data-lexical-editor] /
+    //         [data-hatch-composer-root]) -> bukti POSITIF login.
+    //   "0" = tombol login terlihat DAN tidak ada komposer ->
+    //         bukti POSITIF belum login / sudah logout.
+    //   "1" = tidak ada keduanya (SPA masih me-render / halaman
+    //         transisi) -> TIDAK TAHU: pertahankan vonis lama,
+    //         coba lagi sebentar lagi. JANGAN menebak.
+    // Cara lama (v1.5-v3.16) hanya dua keadaan: tidak ada tombol
+    // login = dianggap login — halaman yang belum ter-render ikut
+    // terhitung login, dan tombol login yang masih tampil sesaat
+    // sesudah login SPA mengunci vonis BELUM LOGIN sampai load
+    // penuh berikutnya (tidak pernah ada cek ulang).
+    public static final int DOM_LOGGED_OUT = 0;
+    public static final int DOM_UNKNOWN = 1;
+    public static final int DOM_LOGGED_IN = 2;
+
+    /** Petakan hasil JS sinyal halaman ke vonis tiga keadaan.
+     *  Nilai aneh/null/kosong -> DOM_UNKNOWN (jujur, tidak menebak). */
+    public static int domVerdict(String jsResult) {
+        if (jsResult == null) return DOM_UNKNOWN;
+        String v = jsResult.replace("\"", "").trim();
+        if ("2".equals(v)) return DOM_LOGGED_IN;
+        if ("0".equals(v)) return DOM_LOGGED_OUT;
+        return DOM_UNKNOWN;
+    }
+
+    /** Vonis login akhir dari sinyal halaman + cookie:
+     *  - halaman bukti logout -> false (logout membalik status).
+     *  - halaman bukti login DAN cookie sesi ada -> true.
+     *  - halaman bukti login tapi cookie belum ada (cookie bisa
+     *    ditetapkan sesaat sesudah render) -> pertahankan vonis
+     *    lama, cek periodik berikutnya yang memutuskan.
+     *  - halaman tidak tahu -> pertahankan vonis lama.
+     *  Murni + dites standalone (TestV317). */
+    public static boolean resolveLoginVerdict(int dom, String storedCookies,
+            boolean wasConfirmed) {
+        if (dom == DOM_LOGGED_OUT) return false;
+        if (dom == DOM_LOGGED_IN) {
+            return authCookieCount(storedCookies) > 0
+                    ? true : wasConfirmed;
+        }
+        return wasConfirmed;
     }
 }

@@ -253,7 +253,7 @@ public class LockActivity extends Activity {
 
     private void resolveTheme() {
         boolean dark = ProfileStats.resolveDark(
-                getSharedPreferences(MainActivity.PREF_SETTINGS, MODE_PRIVATE)
+                MainActivity.settingsPrefs(this)
                         .getString(MainActivity.KEY_THEME, "system"),
                 MainActivity.isSystemDark(this));
         if (dark) {

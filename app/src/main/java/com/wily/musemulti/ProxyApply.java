@@ -1,7 +1,6 @@
 package com.wily.musemulti;
 
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
 
@@ -130,7 +129,7 @@ public final class ProxyApply {
      *  null = direct. */
     public static ProxyStore.Node effectiveNode(Context ctx, int profileId) {
         try {
-            SharedPreferences sp = MainActivity.settingsPrefs(ctx);
+            StateStore sp = MainActivity.settingsPrefs(ctx);
             boolean enabled = sp.getBoolean(MainActivity.KEY_PROXY_ENABLED, false);
             String nodesRaw = sp.getString(MainActivity.KEY_PROXY_NODES, "");
             String testsRaw = sp.getString(MainActivity.KEY_PROXY_TESTS, "");
@@ -160,7 +159,7 @@ public final class ProxyApply {
      *  mati -> clear (direct). onDone selalu dipanggil. */
     public static void applyGlobalState(Context ctx, Runnable onDone) {
         try {
-            SharedPreferences sp = MainActivity.settingsPrefs(ctx);
+            StateStore sp = MainActivity.settingsPrefs(ctx);
             boolean enabled = sp.getBoolean(MainActivity.KEY_PROXY_ENABLED, false);
             if (!enabled) {
                 clearProxy(ctx, onDone);

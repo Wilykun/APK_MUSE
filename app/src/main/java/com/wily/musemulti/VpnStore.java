@@ -1,7 +1,6 @@
 package com.wily.musemulti;
 
 import android.content.Context;
-import android.content.SharedPreferences;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -106,7 +105,7 @@ public final class VpnStore {
     public static void markDead(Context ctx, String hostName) {
         if (hostName == null || hostName.isEmpty()) return;
         try {
-            SharedPreferences sp = MainActivity.settingsPrefs(ctx);
+            StateStore sp = MainActivity.settingsPrefs(ctx);
             String raw = sp.getString(KEY_VPN_DEAD, "");
             StringBuilder sb = new StringBuilder();
             for (String e : raw.split(";")) {
@@ -130,7 +129,7 @@ public final class VpnStore {
      *  dibersihkan dari penyimpanan). */
     public static java.util.Set<String> getDeadHosts(Context ctx) {
         try {
-            SharedPreferences sp = MainActivity.settingsPrefs(ctx);
+            StateStore sp = MainActivity.settingsPrefs(ctx);
             String raw = sp.getString(KEY_VPN_DEAD, "");
             java.util.Set<String> live = parseDead(raw);
             // Tulis balik versi bersih (buang yang kedaluwarsa).

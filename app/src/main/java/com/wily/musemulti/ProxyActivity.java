@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.DialogInterface;
-import android.content.SharedPreferences;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
@@ -54,7 +53,7 @@ import java.util.HashMap;
  *  - TIDAK ADA daftar proxy gratis / node hardcode — node HANYA dari
  *    input pengguna. Proxy publik gratis kebanyakan mati dan bisa
  *    mencuri cookie sesi.
- *  - Kredensial hanya tersimpan lokal di HP (SharedPreferences privat,
+ *  - Kredensial hanya tersimpan lokal di HP (StateStore privat,
  *    sama seperti cookie) — TIDAK PERNAH masuk git/repo/push, TIDAK
  *    PERNAH dikirim ke mana pun, TIDAK PERNAH di-log.
  *  - Node yang tes terakhirnya GAGAL tidak bisa dipakai (resolveNode
@@ -394,7 +393,7 @@ public class ProxyActivity extends Activity {
     // ---------- Data ----------
 
     private void loadData() {
-        SharedPreferences sp = MainActivity.settingsPrefs(this);
+        StateStore sp = MainActivity.settingsPrefs(this);
         nodes = ProxyStore.parseNodes(sp.getString(MainActivity.KEY_PROXY_NODES, ""));
         tests = ProxyStore.parseTestResults(sp.getString(MainActivity.KEY_PROXY_TESTS, ""));
     }
@@ -957,7 +956,7 @@ public class ProxyActivity extends Activity {
                         String gone = String.valueOf(n.id);
                         for (int p = 1; p <= MainActivity.getProfileCount(
                                 ProxyActivity.this); p++) {
-                            SharedPreferences pp =
+                            StateStore pp =
                                     MainActivity.profilePrefs(ProxyActivity.this, p);
                             if (gone.equals(pp.getString(
                                     MainActivity.KEY_PROXY_NODE, ""))) {

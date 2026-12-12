@@ -1,7 +1,6 @@
 package com.wily.musemulti;
 
 import android.content.Context;
-import android.content.SharedPreferences;
 
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -34,6 +33,18 @@ import java.util.ArrayList;
  * ini mengembalikan null dan pemanggil (JobService / refresh
  * foreground) HARUS mempertahankan nilai lama + jalur DOM hidden
  * WebView (v3.0/v3.2). JANGAN PERNAH menampilkan angka palsu.
+ *
+ * v3.17 (riset GitHub 12 Des 2026 — dragonked2/alphacode
+ * docs/muse-provider.md): API muse.ai MENOLAK request tanpa
+ * header browser Sec-Fetch-* dengan 403 Forbidden. Request REST
+ * lama tidak mengirim header itu, jadi jalur REST praktis selalu
+ * mati dan token hanya hidup dari pindaian DOM. Sekarang semua
+ * request ke muse.ai dari kelas ini mengirim Sec-Fetch-Dest/
+ * Mode/Site seperti fetch same-origin browser sungguhan. Cookie
+ * dibaca segar dari StateStore (v3.17) — bukan lagi cache
+ * SharedPreferences proses utama yang basi terhadap tulisan
+ * proses :spaceN. Tetap jujur: berhasil/tidaknya di HP Wily
+ * hanya bisa dibuktikan di HP-nya; DOM fallback tidak dihapus.
  *
  * Aturan akurasi (sama seperti DOM):
  *  - Token Gratis: % SAJA dari `usage.percent_used` (integer
@@ -74,7 +85,7 @@ public final class TokenRestClient {
     /** Ambil token satu profil via REST. Mengembalikan null bila
      *  semua endpoint gagal / respons tidak valid. */
     public static Result fetchForProfile(Context ctx, int profileId) {
-        SharedPreferences prefs = MainActivity.profilePrefs(ctx, profileId);
+        StateStore prefs = MainActivity.profilePrefs(ctx, profileId);
         String cookies = prefs.getString(MainActivity.KEY_COOKIES, "");
         if (cookies == null || cookies.trim().isEmpty()) return null;
         for (String path : REST_PATHS) {
@@ -98,6 +109,11 @@ public final class TokenRestClient {
             c.setRequestProperty("User-Agent",
                     ProfileStats.chromeUserAgent(null));
             c.setRequestProperty("Accept", "application/json");
+            // v3.17: header fetch same-origin browser — tanpa ini
+            // API muse.ai menjawab 403 (alphacode muse-provider).
+            c.setRequestProperty("Sec-Fetch-Dest", "empty");
+            c.setRequestProperty("Sec-Fetch-Mode", "cors");
+            c.setRequestProperty("Sec-Fetch-Site", "same-origin");
             c.setRequestProperty("Cookie", cookies);
             c.setInstanceFollowRedirects(false);
             int code = c.getResponseCode();
@@ -220,8 +236,8 @@ public final class TokenRestClient {
     public static boolean applyResult(Context ctx, int profileId,
             Result r) {
         if (r == null) return false;
-        SharedPreferences prefs = MainActivity.profilePrefs(ctx, profileId);
-        SharedPreferences.Editor ed = prefs.edit();
+        StateStore prefs = MainActivity.profilePrefs(ctx, profileId);
+        StateStore.Editor ed = prefs.edit();
         boolean changed = false;
         long now = System.currentTimeMillis();
         if (r.freePct >= 0) {
@@ -235,8 +251,12 @@ public final class TokenRestClient {
             int pct = (int) Math.round(used * 100.0 / r.topupTotal);
             if (pct < 0) pct = 0;
             if (pct > 100) pct = 100;
-            ed.putString(MainActivity.KEY_TOKEN_X_COUNT,
-                    ProfileStats.formatCompact(r.topupRemaining));
+            // v3.17: WAJIB Long — semua pembaca getLong. Dulu
+            // ditulis String ringkas ("31M"): ClassCastException
+            // begitu REST pertama kali berhasil (belum pernah
+            // terjadi karena REST selalu gagal, lihat Sec-Fetch).
+            ed.putLong(MainActivity.KEY_TOKEN_X_COUNT,
+                    r.topupRemaining);
             ed.putInt(MainActivity.KEY_TOKEN_X_PCT, pct);
             ed.putLong(MainActivity.KEY_TOKEN_X_TIME, now);
             changed = true;
@@ -254,17 +274,103 @@ public final class TokenRestClient {
         return changed;
     }
 
-    /** Daftar id profil yang login (untuk JobService). */
+    /** Daftar id profil yang login (untuk JobService). v3.17:
+     *  membaca StateStore segar — profil terisolasi yang baru
+     *  login di proses :spaceN langsung terlihat di sini (dulu
+     *  cache SharedPreferences proses utama bisa melewatkannya). */
     public static ArrayList<Integer> loggedInProfileIds(Context ctx) {
         ArrayList<Integer> ids = new ArrayList<Integer>();
         int count = MainActivity.getProfileCount(ctx);
         for (int i = 1; i <= count; i++) {
-            SharedPreferences prefs = MainActivity.profilePrefs(ctx, i);
+            StateStore prefs = MainActivity.profilePrefs(ctx, i);
             if (prefs.getBoolean(MainActivity.KEY_LOGIN_CONFIRMED,
                     false)) {
                 ids.add(i);
             }
         }
         return ids;
+    }
+
+    // ---- Validasi sesi ke server (v3.17) ----
+    // Pola dari ekosistem Muse yang dicek 12 Des 2026:
+    // museai-acp/muse-cli memverifikasi cookie hatch_sess lewat
+    // POST https://muse.ai/api/auth/check (+ GET /api/session)
+    // sebelum menyimpan login; alphacode mendokumentasikan
+    // endpoint yang sama. ldjx7/multi-agent-account-manager juga
+    // memvalidasi keadaan login dan membersihkan sesi kedaluwarsa.
+    // Yang diadopsi HANYA pola validasinya (cookie sesi milik
+    // pengguna sendiri, origin muse.ai saja) — bukan protokol
+    // native/relay/sync mereka.
+    //
+    // Vonis SANGAT konservatif, karena bentuk respons persisnya
+    // belum terverifikasi di HP Wily:
+    //   VALID   = HTTP 200 + body JSON object (sesi diterima).
+    //   INVALID = HTTP 401 (server tegas menolak sesi).
+    //   UNKNOWN = semua yang lain (404/403/5xx/HTML/jaringan) —
+    //             vonis lama dipertahankan, TIDAK menebak.
+    public static final int SESSION_UNKNOWN = 0;
+    public static final int SESSION_VALID = 1;
+    public static final int SESSION_INVALID = 2;
+
+    /** Vonis murni dari kode HTTP + body (dites standalone). */
+    public static int authCheckVerdict(int httpCode, String body) {
+        if (httpCode == 401) return SESSION_INVALID;
+        if (httpCode == 200 && body != null
+                && body.trim().startsWith("{")) {
+            return SESSION_VALID;
+        }
+        return SESSION_UNKNOWN;
+    }
+
+    /** Validasi sesi satu profil ke POST /api/auth/check dengan
+     *  cookie tersimpan segar. Hanya jalan bila cookie sesi
+     *  hatch_sess ada (tanpa itu UNKNOWN — tidak ada yang bisa
+     *  divalidasi). TIDAK menulis apa pun; pemanggil yang
+     *  memutuskan membalik flag (dan hanya pada vonis tegas). */
+    public static int validateSession(Context ctx, int profileId) {
+        StateStore prefs = MainActivity.profilePrefs(ctx, profileId);
+        String cookies = prefs.getString(MainActivity.KEY_COOKIES, "");
+        if (!LoginStatus.hasSessionCookie(cookies)) {
+            return SESSION_UNKNOWN;
+        }
+        HttpURLConnection c = null;
+        try {
+            URL url = new URL("https://muse.ai/api/auth/check");
+            c = (HttpURLConnection) url.openConnection();
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(8000);
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setRequestProperty("User-Agent",
+                    ProfileStats.chromeUserAgent(null));
+            c.setRequestProperty("Accept", "application/json");
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setRequestProperty("Sec-Fetch-Dest", "empty");
+            c.setRequestProperty("Sec-Fetch-Mode", "cors");
+            c.setRequestProperty("Sec-Fetch-Site", "same-origin");
+            c.setRequestProperty("Cookie", cookies);
+            c.setInstanceFollowRedirects(false);
+            java.io.OutputStream out = c.getOutputStream();
+            out.write("{}".getBytes("UTF-8"));
+            out.close();
+            int code = c.getResponseCode();
+            String body = "";
+            if (code == 200) {
+                InputStream in = c.getInputStream();
+                StringBuilder sb = new StringBuilder();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    sb.append(new String(buf, 0, n, "UTF-8"));
+                    if (sb.length() > 64 * 1024) break;
+                }
+                body = sb.toString();
+            }
+            return authCheckVerdict(code, body);
+        } catch (Exception ignored) {
+            return SESSION_UNKNOWN;
+        } finally {
+            if (c != null) c.disconnect();
+        }
     }
 }

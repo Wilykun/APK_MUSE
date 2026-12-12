@@ -6,7 +6,6 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.DialogInterface;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Parcelable;
@@ -1105,8 +1104,7 @@ public class BrowserActivity extends Activity {
             finish();
             return;
         }
-        createdGeneration = getSharedPreferences(
-                MainActivity.PREF_SETTINGS, MODE_PRIVATE)
+        createdGeneration = MainActivity.settingsPrefs(this)
                 .getInt(MainActivity.KEY_PROFILE_GEN, 0);
         profileId = getIntent().getIntExtra("profileId", 1);
         profileName = getIntent().getStringExtra("profileName");
@@ -1501,7 +1499,7 @@ public class BrowserActivity extends Activity {
      *    muat URL (atau pulihkan state bila recreate).
      */
     private void startIsolatedSession(final Bundle savedState) {
-        final android.content.SharedPreferences p = prefs(profileId);
+        final StateStore p = prefs(profileId);
         if (p.getBoolean(MainActivity.KEY_RESET_REQUESTED, false)) {
             clearCookiesOnly(new Runnable() {
                 @Override public void run() {
@@ -1516,7 +1514,7 @@ public class BrowserActivity extends Activity {
     }
 
     private void importIsolatedCookies(final Bundle savedState) {
-        final android.content.SharedPreferences p = prefs(profileId);
+        final StateStore p = prefs(profileId);
         if (p.getBoolean(MainActivity.KEY_V37_MIGRATED, false)) {
             // Sudah migrasi — sesi sudah di folder ini.
             applyProxyThenLoadOrRestore(savedState);
@@ -1595,7 +1593,7 @@ public class BrowserActivity extends Activity {
     // ---------- Tema MALAM/SIANG/SYSTEM (v1.5) ----------
 
     private String themeMode() {
-        return getSharedPreferences(MainActivity.PREF_SETTINGS, MODE_PRIVATE)
+        return MainActivity.settingsPrefs(this)
                 .getString(MainActivity.KEY_THEME, "system");
     }
 
@@ -1642,7 +1640,7 @@ public class BrowserActivity extends Activity {
         String next = "system".equals(cur) ? "dark"
                 : "dark".equals(cur) ? "light" : "system";
         boolean wasDark = isDarkTheme();
-        getSharedPreferences(MainActivity.PREF_SETTINGS, MODE_PRIVATE)
+        MainActivity.settingsPrefs(this)
                 .edit().putString(MainActivity.KEY_THEME, next).apply();
         boolean nowDark = isDarkTheme();
         if (wasDark != nowDark) {
@@ -2149,6 +2147,12 @@ public class BrowserActivity extends Activity {
                     // v2.0: ikon situs Muse (diunduh sekali bila belum ada).
                     fetchMuseIcon();
                     checkPageLoginStatus();
+                    // v3.17: cek login diulang 1,5 + 4 dtk (render
+                    // SPA/cookie sesi bisa telat) + periodik 3 dtk
+                    // selama panel di depan (login SPA tanpa load
+                    // penuh tetap membalik bacaan secara realtime).
+                    scheduleLoginCheckRetries();
+                    startLoginPeriodicCheck();
                     // v2.0: token gratis — pindai sekali sesudah load bila
                     // sudah login (menurut status tersimpan), + retry 3 dtk
                     // (indikator pemakaian bisa muncul belakangan di SPA),
@@ -2363,13 +2367,13 @@ public class BrowserActivity extends Activity {
 
     /** True bila izin runtime ini sudah pernah diminta (flag v3.0). */
     private boolean mediaPermAsked() {
-        return getSharedPreferences(MainActivity.PREF_SETTINGS, MODE_PRIVATE)
+        return MainActivity.settingsPrefs(this)
                 .getBoolean(MainActivity.KEY_MEDIA_PERM_ASKED, false);
     }
 
     /** Catat bahwa izin media sudah pernah diminta (sekali saja). */
     private void markMediaPermAsked() {
-        getSharedPreferences(MainActivity.PREF_SETTINGS, MODE_PRIVATE)
+        MainActivity.settingsPrefs(this)
                 .edit().putBoolean(MainActivity.KEY_MEDIA_PERM_ASKED, true).apply();
     }
 
@@ -3064,73 +3068,153 @@ public class BrowserActivity extends Activity {
 
     /**
      * v1.5 — sinyal login KEDUA dari halaman (bukan nama cookie saja).
-     * Dijalankan tiap halaman selesai load. JavaScript hanya memeriksa
-     * tombol login yang TERLIHAT (button/a/[role=button]/submit berisi
-     * "Log in"/"Sign in"/"Masuk") — isi chat/pesan TIDAK dibaca sama
-     * sekali. Isi halaman chat yang kebetulan mengandung kata "masuk"
-     * tidak ikut terhitung karena yang diperiksa hanya elemen klik,
-     * bukan teks halaman mentah.
-     * Flag true hanya bila halaman TIDAK menampilkan tombol login DAN ada
-     * cookie penanda login bernilai token. Kalau DOM muse.ai ternyata
-     * memakai elemen login yang tidak tertangkap selector ini, flag tetap
-     * false (aman: status tampil BELUM LOGIN, pengguna tetap bisa memakai
-     * WebView seperti biasa).
+     * JavaScript hanya memeriksa elemen klik tombol login yang
+     * TERLIHAT dan keberadaan komposer chat — isi chat/pesan TIDAK
+     * dibaca sama sekali. Isi halaman chat yang kebetulan mengandung
+     * kata "masuk" tidak ikut terhitung karena yang diperiksa hanya
+     * elemen klik, bukan teks halaman mentah.
+     *
+     * v3.17 (laporan Wily 12 Des 2026: akun 3 sudah login tapi bacaan
+     * masih BELUM LOGIN) — sinyal halaman kini TIGA keadaan +
+     * REALTIME:
+     *  - "2" komposer chat ada ([data-lexical-editor] /
+     *    [data-hatch-composer-root], selector dari riset v3.11) =
+     *    bukti POSITIF login.
+     *  - "0" tombol login terlihat DAN tidak ada komposer = bukti
+     *    POSITIF belum login/logout.
+     *  - "1" tidak ada keduanya (SPA masih me-render/transisi) =
+     *    TIDAK TAHU: vonis lama dipertahankan, tidak menebak.
+     * Cara lama hanya jalan SEKALI di onPageFinished dengan vonis
+     * dua keadaan (tidak ada tombol login = login): login di SPA
+     * muse.ai selesai lewat XHR + ganti rute klien TANPA load
+     * penuh, jadi cek tidak pernah jalan lagi dan flag macet di
+     * BELUM LOGIN; cookie sesi juga bisa ditetapkan sesudah
+     * onPageFinished. Sekarang: cek di onPageFinished + ulangi
+     * 1,5 dtk + 4 dtk + PERIODIK tiap 3 dtk selama panel di depan
+     * (login maupun logout membalik bacaan dalam hitungan detik,
+     * tanpa restart/buka ulang). Cookie disimpan segar dari
+     * CookieManager hidup sebelum vonis (saveCookies), dan vonis
+     * akhir lewat LoginStatus.resolveLoginVerdict (halaman +
+     * cookie hatch_sess/penanda). State ditulis ke StateStore —
+     * halaman awal langsung melihatnya (proses utama tidak lagi
+     * membaca cache basi).
      */
+    private static final String LOGIN_CHECK_JS =
+            "(function(){"
+            + "if(document.querySelector('[data-lexical-editor=\"true\"]')"
+            + "||document.querySelector('[data-hatch-composer-root]'))"
+            + "return '2';"
+            + "var els=document.querySelectorAll("
+            + "'button,a,[role=button],input[type=submit]');"
+            + "for(var i=0;i<els.length;i++){var el=els[i];"
+            + "var t=((el.innerText||el.value||'').toLowerCase()).trim();"
+            + "if(/log\\s*in|sign\\s*in|^masuk$/.test(t)"
+            + "&&(el.offsetParent!==null"
+            + "||el.getClientRects().length>0))return '0';}"
+            + "return '1';})()";
+
+    // v3.17: cek login periodik 3 detik selama panel di depan.
+    private android.os.Handler loginCheckHandler =
+            new android.os.Handler();
+    private final Runnable loginCheckPeriodicRunnable = new Runnable() {
+        @Override public void run() {
+            if (webView == null || isFinishing() || isDestroyed()) return;
+            checkPageLoginStatus(false);
+            loginCheckHandler.postDelayed(loginCheckPeriodicRunnable,
+                    3000);
+        }
+    };
+    private final Runnable loginCheckRetryRunnable = new Runnable() {
+        @Override public void run() {
+            checkPageLoginStatus(false);
+        }
+    };
+
+    private void startLoginPeriodicCheck() {
+        loginCheckHandler.removeCallbacks(loginCheckPeriodicRunnable);
+        loginCheckHandler.postDelayed(loginCheckPeriodicRunnable, 3000);
+    }
+
+    private void stopLoginPeriodicCheck() {
+        loginCheckHandler.removeCallbacks(loginCheckPeriodicRunnable);
+        loginCheckHandler.removeCallbacks(loginCheckRetryRunnable);
+    }
+
+    /** Jadwalkan cek ulang sesudah load (SPA bisa telat me-render
+     *  komposer / menetapkan cookie sesi sesudah onPageFinished). */
+    private void scheduleLoginCheckRetries() {
+        loginCheckHandler.postDelayed(loginCheckRetryRunnable, 1500);
+        loginCheckHandler.postDelayed(loginCheckRetryRunnable, 4000);
+    }
+
     private void checkPageLoginStatus() {
-        if (webView == null) return;
-        String js = "(function(){var els=document.querySelectorAll('button,a,[role=button],input[type=submit]');"
-                + "for(var i=0;i<els.length;i++){var t=((els[i].innerText||els[i].value||'').toLowerCase()).trim();"
-                + "if(/log\\s*in|sign\\s*in|^masuk$/.test(t))return '0';}return '1';})()";
-        webView.evaluateJavascript(js, new ValueCallback<String>() {
-            @Override
-            public void onReceiveValue(String value) {
-                if (value == null) return;
-                String v = value.replace("\"", "").trim();
-                boolean pageShowsLoggedOut = "0".equals(v);
-                boolean wasConfirmed = prefs(profileId).getBoolean(
-                        MainActivity.KEY_LOGIN_CONFIRMED, false);
-                boolean confirmed = !pageShowsLoggedOut
-                        && LoginStatus.authCookieCount(prefs(profileId)
-                                .getString(MainActivity.KEY_COOKIES, "")) > 0;
-                if (confirmed == wasConfirmed) {
-                    // v1.8: sudah login dan halaman dimuat lagi — cek ulang
-                    // avatar (foto profil bisa berubah di muse.ai).
+        checkPageLoginStatus(true);
+    }
+
+    private void checkPageLoginStatus(final boolean fromPageLoad) {
+        if (webView == null || isFinishing() || isDestroyed()) return;
+        if (pageLoadFailed) return;
+        // Cookie segar dari CookieManager HIDUP dulu — cookie sesi
+        // bisa baru ditetapkan sesudah load (login SPA).
+        saveCookies(profileId);
+        try {
+            webView.evaluateJavascript(LOGIN_CHECK_JS,
+                    new ValueCallback<String>() {
+                @Override
+                public void onReceiveValue(String value) {
+                    if (isFinishing() || isDestroyed()) return;
+                    int dom = LoginStatus.domVerdict(value);
+                    boolean wasConfirmed = prefs(profileId).getBoolean(
+                            MainActivity.KEY_LOGIN_CONFIRMED, false);
+                    boolean confirmed = LoginStatus.resolveLoginVerdict(
+                            dom,
+                            prefs(profileId).getString(
+                                    MainActivity.KEY_COOKIES, ""),
+                            wasConfirmed);
+                    if (confirmed == wasConfirmed) {
+                        // Tetap login: segarkan avatar/token hanya
+                        // pada cek sesudah load (bukan tiap tick
+                        // periodik — hindari fetch berulang).
+                        if (confirmed && fromPageLoad) {
+                            fetchAccountAvatar();
+                            fetchTokenUsage();
+                            startTokenPeriodicScan();
+                        }
+                        if (fromPageLoad) updateToolbar();
+                        return;
+                    }
+                    StateStore.Editor e = prefs(profileId).edit()
+                            .putBoolean(MainActivity.KEY_LOGIN_CONFIRMED,
+                                    confirmed);
                     if (confirmed) {
+                        e.putLong(MainActivity.KEY_LOGIN_SINCE,
+                                System.currentTimeMillis());
+                        e.apply();
+                        MainActivity.recordLoginEvent(
+                                BrowserActivity.this, profileId);
                         fetchAccountAvatar();
-                        // v2.0: token gratis — indikator pemakaian bisa
-                        // berubah tiap load, pindai ulang.
+                        // Baru saja login — pindai token + periodik.
                         fetchTokenUsage();
-                        // v2.1: nyalakan lagi pindai periodik 5 detik.
                         startTokenPeriodicScan();
+                    } else {
+                        e.remove(MainActivity.KEY_LOGIN_SINCE).apply();
+                        // Logout — hentikan pindai token periodik.
+                        stopTokenPeriodicScan();
+                        // Logout — hapus avatar, kembali ke logo "M",
+                        // termasuk flag avatar manual.
+                        ProfileAvatar.deleteAvatar(
+                                BrowserActivity.this, profileId);
+                        prefs(profileId).edit()
+                                .remove(MainActivity.KEY_AVATAR_URL)
+                                .remove(MainActivity.KEY_AVATAR_MANUAL)
+                                .apply();
+                        invalidateAvatarCache();
                     }
                     updateToolbar();
-                    return;
                 }
-                SharedPreferences.Editor e = prefs(profileId).edit()
-                        .putBoolean(MainActivity.KEY_LOGIN_CONFIRMED, confirmed);
-                if (confirmed) {
-                    e.putLong(MainActivity.KEY_LOGIN_SINCE, System.currentTimeMillis());
-                    e.apply();
-                    MainActivity.recordLoginEvent(BrowserActivity.this, profileId);
-                    fetchAccountAvatar();
-                    // v2.0: baru saja login — pindai token gratis.
-                    fetchTokenUsage();
-                    // v2.1: nyalakan pindai periodik 5 detik.
-                    startTokenPeriodicScan();
-                } else {
-                    e.remove(MainActivity.KEY_LOGIN_SINCE).apply();
-                    // v2.1: logout — hentikan pindai token periodik.
-                    stopTokenPeriodicScan();
-                    // v1.8: logout — hapus avatar, kembali ke logo "M".
-                    // v1.9: hapus juga flag avatar manual.
-                    ProfileAvatar.deleteAvatar(BrowserActivity.this, profileId);
-                    prefs(profileId).edit().remove(MainActivity.KEY_AVATAR_URL)
-                            .remove(MainActivity.KEY_AVATAR_MANUAL).apply();
-                    invalidateAvatarCache();
-                }
-                updateToolbar();
-            }
-        });
+            });
+        } catch (Exception ignored) {
+        }
     }
 
     /**
@@ -3189,7 +3273,7 @@ public class BrowserActivity extends Activity {
         String xr = ProfileStats.parseTokenReset(value, true);
         if (r[0] < 0 && r[1] < 0 && r[2] < 0 && r[3] < 0
                 && fr.isEmpty() && xr.isEmpty()) return;
-        SharedPreferences.Editor e = prefs(pid).edit();
+        StateStore.Editor e = prefs(pid).edit();
         long now = System.currentTimeMillis();
         // Token Gratis (kolom 0-1): hanya bila jenis ini ketemu.
         // v3.0 (BUG B): detektor TIDAK LAGI mengembalikan jumlah
@@ -3530,8 +3614,7 @@ public class BrowserActivity extends Activity {
      */
     private void fetchMuseIcon() {
         if (webView == null || iconFetching) return;
-        final String storedUrl = getSharedPreferences(
-                MainActivity.PREF_SETTINGS, MODE_PRIVATE)
+        final String storedUrl = MainActivity.settingsPrefs(this)
                 .getString(MainActivity.KEY_MUSE_ICON_URL, "");
         if (ProfileAvatar.hasMuseIcon(this) && !storedUrl.isEmpty()) return;
         iconFetching = true;
@@ -3601,7 +3684,7 @@ public class BrowserActivity extends Activity {
                         BrowserActivity.this, bmp);
                 bmp.recycle();
                 if (!saved) return;
-                getSharedPreferences(MainActivity.PREF_SETTINGS, MODE_PRIVATE)
+                MainActivity.settingsPrefs(BrowserActivity.this)
                         .edit().putString(MainActivity.KEY_MUSE_ICON_URL, url).apply();
             }
         }).start();
@@ -3746,13 +3829,15 @@ public class BrowserActivity extends Activity {
         s.setLoadWithOverviewMode(false);
     }
 
-    private SharedPreferences prefs(int id) {
-        return getSharedPreferences(MainActivity.PREF_PREFIX + id, MODE_PRIVATE);
+    private StateStore prefs(int id) {
+        // v3.17: StateStore segar dari disk — tulisan proses ini
+        // (:spaceN) langsung terlihat proses utama & sebaliknya.
+        return MainActivity.profilePrefs(this, id);
     }
 
     // ---------- Cookie save / restore / clear ----------
 
-    /** Simpan cookie muse.ai profil ini ke SharedPreferences privat. */
+    /** Simpan cookie muse.ai profil ini ke StateStore privat (v3.17). */
     private void saveCookies(int id) {
         CookieManager cm = CookieManager.getInstance();
         Map<String, String> byName = new LinkedHashMap<String, String>();
@@ -4043,12 +4128,12 @@ public class BrowserActivity extends Activity {
     /** v2.3: tandai profil yang sedang dibuka di browser (dibaca kartu
      *  MainActivity — "(aktif)" realtime). Dihapus di onDestroy. */
     private void setActiveProfileMarker(int id) {
-        getSharedPreferences(MainActivity.PREF_SETTINGS, MODE_PRIVATE)
+        MainActivity.settingsPrefs(this)
                 .edit().putInt(MainActivity.KEY_ACTIVE_PROFILE, id).apply();
     }
 
     private void clearActiveProfileMarker() {
-        getSharedPreferences(MainActivity.PREF_SETTINGS, MODE_PRIVATE)
+        MainActivity.settingsPrefs(this)
                 .edit().remove(MainActivity.KEY_ACTIVE_PROFILE).apply();
     }
 
@@ -4147,7 +4232,7 @@ public class BrowserActivity extends Activity {
      *  "Login sejak HH:mm" atau "Terakhir login: ...". Rapi di 360px:
      *  monospace 12sp/11sp, single-line + ellipsize, tidak bertumpuk. */
     private LinearLayout buildPickerRow(final int pid) {
-        final SharedPreferences p = prefs(pid);
+        final StateStore p = prefs(pid);
         final String stored = p.getString(MainActivity.KEY_COOKIES, "");
         final boolean confirmed = p.getBoolean(MainActivity.KEY_LOGIN_CONFIRMED, false);
         final boolean loggedIn = LoginStatus.isProfileLoggedIn(stored, confirmed);
@@ -4329,6 +4414,8 @@ public class BrowserActivity extends Activity {
         // (hemat baterai; dinyalakan lagi di onResume/applyWebTheme).
         cancelDarkGuards();
         tokenPeriodicHandler.removeCallbacks(tokenPeriodicRunnable);
+        // v3.17: cek login periodik berhenti saat dijeda.
+        stopLoginPeriodicCheck();
         if (webView != null) webView.onPause();
     }
 
@@ -4348,7 +4435,7 @@ public class BrowserActivity extends Activity {
         // v3.7: daftar profil berubah saat dijeda (hapus profil, id
         // bergeser) -> tutup sendiri, jangan menulis cookie ke profil
         // yang salah.
-        int gen = getSharedPreferences(MainActivity.PREF_SETTINGS, MODE_PRIVATE)
+        int gen = MainActivity.settingsPrefs(this)
                 .getInt(MainActivity.KEY_PROFILE_GEN, 0);
         if (createdGeneration >= 0 && gen != createdGeneration) {
             Toast.makeText(this,
@@ -4379,6 +4466,10 @@ public class BrowserActivity extends Activity {
         // ulang tema web (menyalakan lagi guard periodik bila gelap).
         applyWebTheme();
         if (webView != null) webView.onResume();
+        // v3.17: kembali ke panel — cek login SEKARANG + nyalakan
+        // lagi cek periodik 3 dtk (bacaan selalu segar).
+        checkPageLoginStatus(false);
+        startLoginPeriodicCheck();
     }
 
     @Override
@@ -4425,6 +4516,8 @@ public class BrowserActivity extends Activity {
         cancelDarkGuards();
         tokenPeriodicHandler.removeCallbacks(tokenPeriodicRunnable);
         tokenRetryHandler.removeCallbacks(tokenRetryRunnable);
+        // v3.17: batalkan cek login periodik/retry.
+        stopLoginPeriodicCheck();
         // v2.3: batalkan jeda switch + cek error tunda; browser ditutup
         // -> tidak ada lagi profil aktif.
         switchHandler.removeCallbacksAndMessages(null);

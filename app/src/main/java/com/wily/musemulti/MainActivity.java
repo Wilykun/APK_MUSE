@@ -5,7 +5,6 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
-import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
@@ -188,7 +187,7 @@ import java.util.Locale;
  * data (buildProfileCards) — tanpa buka-tutup halaman / restart.
  * Aturan tetap: TOKEN GRATIS hanya % (tanpa jumlah B/M/K).
  * Bukan aplikasi resmi Meta/Muse. Login manual oleh pengguna,
- * cookie/sesi hanya disimpan lokal di HP ini (SharedPreferences privat).
+ * cookie/sesi hanya disimpan lokal di HP ini (StateStore privat).
  */
 public class MainActivity extends Activity {
 
@@ -454,7 +453,7 @@ public class MainActivity extends Activity {
      */
     public static Context wrapNightContext(Context base) {
         try {
-            String m = base.getSharedPreferences(PREF_SETTINGS, Context.MODE_PRIVATE)
+            String m = settingsPrefs(base)
                     .getString(KEY_THEME, "system");
             Configuration config = new Configuration(
                     base.getResources().getConfiguration());
@@ -515,7 +514,7 @@ public class MainActivity extends Activity {
         // penanda aktif basi (mis. proses mati saat browser terbuka).
         // BrowserActivity yang masih hidup menulis ulang penandanya
         // sendiri di onCreate.
-        getSharedPreferences(PREF_SETTINGS, MODE_PRIVATE)
+        settingsPrefs(this)
                 .edit().remove(KEY_ACTIVE_PROFILE).apply();
 
         // v1.7: FrameLayout — background gambar di DASAR, scrim di atasnya,
@@ -785,7 +784,7 @@ public class MainActivity extends Activity {
         addBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 int n = getProfileCount() + 1;
-                getSharedPreferences(PREF_SETTINGS, MODE_PRIVATE)
+                settingsPrefs(MainActivity.this)
                         .edit().putInt(KEY_PROFILE_COUNT, n).apply();
                 Toast.makeText(MainActivity.this,
                         "Akun Muse " + n + " ditambah", Toast.LENGTH_SHORT).show();
@@ -894,7 +893,7 @@ public class MainActivity extends Activity {
      */
     private void migrateLegacyCookieStatus() {
         for (int i = 1; i <= getProfileCount(); i++) {
-            SharedPreferences p = prefs(i);
+            StateStore p = prefs(i);
             if (p.getBoolean(KEY_MIGRATED_V13, false)) continue;
             String stored = p.getString(KEY_COOKIES, "");
             if (stored != null && !stored.trim().isEmpty()
@@ -918,7 +917,7 @@ public class MainActivity extends Activity {
      */
     private void migrateV14LoginStatus() {
         for (int i = 1; i <= getProfileCount(); i++) {
-            SharedPreferences p = prefs(i);
+            StateStore p = prefs(i);
             if (p.getBoolean(KEY_MIGRATED_V14, false)) continue;
             String stored = p.getString(KEY_COOKIES, "");
             if (stored != null && !stored.trim().isEmpty()
@@ -939,7 +938,7 @@ public class MainActivity extends Activity {
      */
     private void migrateV15LoginStatus() {
         for (int i = 1; i <= getProfileCount(); i++) {
-            SharedPreferences p = prefs(i);
+            StateStore p = prefs(i);
             if (p.getBoolean(KEY_MIGRATED_V15, false)) continue;
             p.edit().remove(KEY_COOKIES)
                     .remove(KEY_LOGIN_CONFIRMED)
@@ -976,12 +975,12 @@ public class MainActivity extends Activity {
      *     kebocoran tidak bisa terjadi lagi.
      */
     private void migrateV21SessionLeak() {
-        SharedPreferences sp = getSharedPreferences(PREF_SETTINGS, MODE_PRIVATE);
+        StateStore sp = settingsPrefs(this);
         if (sp.getBoolean(KEY_MIGRATED_V21_SESSION_LEAK, false)) return;
         int total = getProfileCount();
         // (a) belum confirmed tapi punya cookie -> hapus cookie.
         for (int i = 1; i <= total; i++) {
-            SharedPreferences p = prefs(i);
+            StateStore p = prefs(i);
             boolean confirmed = p.getBoolean(KEY_LOGIN_CONFIRMED, false);
             String cookies = p.getString(KEY_COOKIES, "");
             if (!confirmed && cookies != null && !cookies.trim().isEmpty()) {
@@ -993,7 +992,7 @@ public class MainActivity extends Activity {
         java.util.Map<String, java.util.List<Integer>> groups =
                 new java.util.LinkedHashMap<String, java.util.List<Integer>>();
         for (int i = 1; i <= total; i++) {
-            SharedPreferences p = prefs(i);
+            StateStore p = prefs(i);
             if (!p.getBoolean(KEY_LOGIN_CONFIRMED, false)) continue;
             String c = p.getString(KEY_COOKIES, "");
             if (c == null || c.trim().isEmpty()) continue;
@@ -1024,7 +1023,7 @@ public class MainActivity extends Activity {
 
     /** Waktu login profil untuk migrasi dedup: KEY_LOGIN_SINCE dulu,
      *  lalu KEY_LAST_LOGIN_MILLIS, lalu 0 (paling awal bila tidak ada). */
-    private long loginTimeFor(SharedPreferences p) {
+    private long loginTimeFor(StateStore p) {
         long t = p.getLong(KEY_LOGIN_SINCE, 0);
         if (t > 0) return t;
         return p.getLong(KEY_LAST_LOGIN_MILLIS, 0);
@@ -1036,7 +1035,7 @@ public class MainActivity extends Activity {
      *  dihapus (file + flag dipertahankan). Nama custom + URL terakhir +
      *  "terakhir dibuka" dipertahankan. */
     private void cleanContaminatedProfile(int id) {
-        SharedPreferences p = prefs(id);
+        StateStore p = prefs(id);
         boolean manual = p.getBoolean(KEY_AVATAR_MANUAL, false);
         p.edit().remove(KEY_COOKIES)
                 .remove(KEY_LOGIN_CONFIRMED)
@@ -1091,6 +1090,92 @@ public class MainActivity extends Activity {
         // v3.2: kembali dari chat juga langsung refresh bila data token
         // sudah lebih tua dari 15 detik (isAnyTokenDataStale).
         scheduleTokenRefresh();
+        // v3.17: validasi sesi ke server (POST /api/auth/check) —
+        // bacaan login halaman awal akurat + realtime walau panel
+        // belum dibuka lagi (lihat validateSessionsOnResume).
+        validateSessionsOnResume();
+    }
+
+    // v3.17: throttle validasi sesi per profil (statis supaya
+    // recreate ganti tema tidak mengulang request).
+    private static final java.util.Map<Integer, Long> lastSessionValidate =
+            new java.util.concurrent.ConcurrentHashMap<Integer, Long>();
+    private static final long SESSION_VALIDATE_MIN_GAP_MS = 60000;
+
+    /**
+     * v3.17 — VALIDASI SESI SERVER di halaman awal (akurasi login
+     * realtime, laporan Wily 12 Des 2026: akun 3 sudah login tapi
+     * bacaan masih BELUM LOGIN).
+     *
+     * Untuk tiap profil yang punya cookie sesi hatch_sess, tanya
+     * server (TokenRestClient.validateSession, POST
+     * /api/auth/check, pola museai-acp/alphacode) di thread latar,
+     * maks sekali per 60 detik per profil. HANYA vonis tegas yang
+     * membalik flag:
+     *  - VALID + flag false -> login_confirmed=true + login_since
+     *    + catat riwayat (login memang terjadi; panel mungkin
+     *    melewatkannya karena login SPA tanpa load penuh).
+     *  - INVALID (401) + flag true -> login_confirmed=false +
+     *    hapus login_since (sesi kedaluwarsa/dicabut).
+     *  - UNKNOWN (jaringan/404/5xx/HTML) -> TIDAK berubah.
+     * Sesudah ada yang berubah: kartu dibangun ulang + refresh
+     * token dijadwalkan (profil yang baru terkonfirmasi langsung
+     * ikut auto-token). State dibaca/ditulis segar lewat
+     * StateStore, jadi tidak ada cache proses yang basi.
+     */
+    private void validateSessionsOnResume() {
+        final int total = getProfileCount();
+        final long now = System.currentTimeMillis();
+        final java.util.ArrayList<Integer> due =
+                new java.util.ArrayList<Integer>();
+        for (int i = 1; i <= total; i++) {
+            String cookies = prefs(i).getString(KEY_COOKIES, "");
+            if (!LoginStatus.hasSessionCookie(cookies)) continue;
+            Long last = lastSessionValidate.get(i);
+            if (last != null && now - last < SESSION_VALIDATE_MIN_GAP_MS) {
+                continue;
+            }
+            lastSessionValidate.put(i, now);
+            due.add(i);
+        }
+        if (due.isEmpty()) return;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                boolean changed = false;
+                for (int id : due) {
+                    int verdict = TokenRestClient.validateSession(
+                            MainActivity.this, id);
+                    if (verdict == TokenRestClient.SESSION_UNKNOWN) {
+                        continue;
+                    }
+                    StateStore p = prefs(id);
+                    boolean was = p.getBoolean(KEY_LOGIN_CONFIRMED, false);
+                    if (verdict == TokenRestClient.SESSION_VALID && !was) {
+                        p.edit().putBoolean(KEY_LOGIN_CONFIRMED, true)
+                                .putLong(KEY_LOGIN_SINCE,
+                                        System.currentTimeMillis())
+                                .apply();
+                        recordLoginEvent(MainActivity.this, id);
+                        changed = true;
+                    } else if (verdict == TokenRestClient.SESSION_INVALID
+                            && was) {
+                        p.edit().putBoolean(KEY_LOGIN_CONFIRMED, false)
+                                .remove(KEY_LOGIN_SINCE)
+                                .apply();
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            if (isFinishing() || isDestroyed()) return;
+                            buildProfileCards();
+                            scheduleTokenRefresh();
+                        }
+                    });
+                }
+            }
+        }, "MuseSessionValidate").start();
     }
 
     @Override
@@ -1239,7 +1324,7 @@ public class MainActivity extends Activity {
     private boolean isAnyTokenDataStale() {
         long now = System.currentTimeMillis();
         for (int i = 1; i <= getProfileCount(); i++) {
-            SharedPreferences p = prefs(i);
+            StateStore p = prefs(i);
             if (!LoginStatus.isProfileLoggedIn(
                     p.getString(KEY_COOKIES, ""),
                     p.getBoolean(KEY_LOGIN_CONFIRMED, false))) {
@@ -1282,7 +1367,7 @@ public class MainActivity extends Activity {
         }
         refreshQueue.clear();
         for (int i = 1; i <= getProfileCount(); i++) {
-            SharedPreferences p = prefs(i);
+            StateStore p = prefs(i);
             String stored = p.getString(KEY_COOKIES, "");
             boolean confirmed = p.getBoolean(KEY_LOGIN_CONFIRMED, false);
             if (LoginStatus.isProfileLoggedIn(stored, confirmed)) {
@@ -1633,8 +1718,8 @@ public class MainActivity extends Activity {
         String xr = ProfileStats.parseTokenReset(value, true);
         if (r[0] < 0 && r[1] < 0 && r[2] < 0 && r[3] < 0
                 && fr.isEmpty() && xr.isEmpty()) return false;
-        SharedPreferences p = prefs(pid);
-        SharedPreferences.Editor e = p.edit();
+        StateStore p = prefs(pid);
+        StateStore.Editor e = p.edit();
         long now = System.currentTimeMillis();
         boolean changed = false;
         // Token Gratis: % + reset (jumlah TIDAK PERNAH ditulis).
@@ -1689,9 +1774,9 @@ public class MainActivity extends Activity {
      *  Dipakai MainActivity (refresh) dan BrowserActivity (baca
      *  sesudah balasan chat). Kembalikan true bila ada nilai yang
      *  BENAR-BENAR berubah. */
-    static boolean applySubscriptionJson(SharedPreferences p, long[] r) {
+    static boolean applySubscriptionJson(StateStore p, long[] r) {
         if (p == null || r == null || r.length < 3) return false;
-        SharedPreferences.Editor e = p.edit();
+        StateStore.Editor e = p.edit();
         long now = System.currentTimeMillis();
         boolean changed = false;
         if (r[0] >= 0) {
@@ -1982,10 +2067,10 @@ public class MainActivity extends Activity {
      * per nilai di LoginStatus.authCookieCount).
      */
     private void migrateV30CookieDedup() {
-        SharedPreferences s = getSharedPreferences(PREF_SETTINGS, MODE_PRIVATE);
+        StateStore s = settingsPrefs(this);
         if (s.getBoolean(KEY_MIGRATED_V30_COOKIE_DEDUP, false)) return;
         for (int i = 1; i <= getProfileCount(); i++) {
-            SharedPreferences p = prefs(i);
+            StateStore p = prefs(i);
             String stored = p.getString(KEY_COOKIES, "");
             String clean = LoginStatus.dedupeCookieString(stored);
             if (!clean.equals(stored == null ? "" : stored)) {
@@ -2003,10 +2088,10 @@ public class MainActivity extends Activity {
      * STATISTIK sesudah ini hanya menampilkan % digunakan.
      */
     private void migrateV30FreeTokenCount() {
-        SharedPreferences s = getSharedPreferences(PREF_SETTINGS, MODE_PRIVATE);
+        StateStore s = settingsPrefs(this);
         if (s.getBoolean(KEY_MIGRATED_V30_FREE_TOKEN_COUNT, false)) return;
         for (int i = 1; i <= getProfileCount(); i++) {
-            SharedPreferences p = prefs(i);
+            StateStore p = prefs(i);
             if (p.contains(KEY_TOKEN_COUNT)) {
                 p.edit().remove(KEY_TOKEN_COUNT).apply();
             }
@@ -2173,7 +2258,7 @@ public class MainActivity extends Activity {
 
     /**
      * v1.9: seksi STATISTIK di halaman awal — SEMUA angka dari data lokal
-     * nyata (SharedPreferences + cookie tersimpan), TIDAK ADA angka
+     * nyata (StateStore + cookie tersimpan), TIDAK ADA angka
      * palsu/contoh:
      *  - Profil Login n/N: profil yang lolos isProfileLoggedIn.
      *  - Sesi Aktif: profil yang menyimpan >= 1 cookie penanda login
@@ -2214,7 +2299,7 @@ public class MainActivity extends Activity {
         int totalCookie = 0;
         int tokenMuse = 0;
         for (int i = 1; i <= total; i++) {
-            SharedPreferences p = prefs(i);
+            StateStore p = prefs(i);
             String stored = p.getString(KEY_COOKIES, "");
             if (isProfileLoggedIn(i)) loggedIn++;
             if (LoginStatus.authCookieCount(stored) > 0) sesiAktif++;
@@ -2492,7 +2577,7 @@ public class MainActivity extends Activity {
      *  jenis itu (jumlah ATAU % diketahui). extra=false -> Token Gratis,
      *  extra=true -> Token Tambahan. Dipakai warna baris token di kartu. */
     private boolean tokenKindDetected(int pid, boolean extra) {
-        SharedPreferences pr = prefs(pid);
+        StateStore pr = prefs(pid);
         if (extra) {
             return pr.getLong(KEY_TOKEN_X_COUNT, -1) >= 0
                     || pr.getInt(KEY_TOKEN_X_PCT, -1) >= 0;
@@ -2508,7 +2593,7 @@ public class MainActivity extends Activity {
      *  0% = belum dipakai). TIDAK PERNAH angka palsu — "—" berarti
      *  deteksi belum menemukan indikatornya. */
     private String tokenKindLineText(int pid, boolean extra) {
-        SharedPreferences pr = prefs(pid);
+        StateStore pr = prefs(pid);
         long c = pr.getLong(extra ? KEY_TOKEN_X_COUNT : KEY_TOKEN_COUNT, -1);
         int pc = pr.getInt(extra ? KEY_TOKEN_X_PCT : KEY_TOKEN_PCT, -1);
         String label = extra ? "Token Tambahan" : "Token Gratis";
@@ -2572,7 +2657,7 @@ public class MainActivity extends Activity {
 
     /** Satu baris token + bar limit-nya (dipakai tokenRowsBlock). */
     private LinearLayout tokenRow(int pid, boolean extra) {
-        SharedPreferences pr = prefs(pid);
+        StateStore pr = prefs(pid);
         long c = pr.getLong(extra ? KEY_TOKEN_X_COUNT : KEY_TOKEN_COUNT, -1);
         int pc = pr.getInt(extra ? KEY_TOKEN_X_PCT : KEY_TOKEN_PCT, -1);
         // v3.0 (BUG B): baris Gratis "terdeteksi" HANYA dari % — jumlah
@@ -2727,7 +2812,7 @@ public class MainActivity extends Activity {
         long[] counts = new long[n];
         int[] pcts = new int[n];
         for (int i = 1; i <= n; i++) {
-            SharedPreferences p = prefs(i);
+            StateStore p = prefs(i);
             counts[i - 1] = p.getLong(KEY_TOKEN_X_COUNT, -1);
             pcts[i - 1] = p.getInt(KEY_TOKEN_X_PCT, -1);
         }
@@ -2949,8 +3034,7 @@ public class MainActivity extends Activity {
      *  browser, dialog Pindah Profil, dan pesan dialog/toast. */
     public static String getProfileName(Context ctx, int profileId) {
         String def = "Akun Muse " + profileId;
-        SharedPreferences p = ctx.getSharedPreferences(
-                PREF_PREFIX + profileId, Context.MODE_PRIVATE);
+        StateStore p = profilePrefs(ctx, profileId);
         String custom = p.getString(KEY_PROFILE_NAME, "");
         if (custom == null || custom.trim().isEmpty()) return def;
         return ProfileStats.normalizeProfileName(custom, def);
@@ -2960,8 +3044,8 @@ public class MainActivity extends Activity {
         return getProfileName(this, profileId);
     }
 
-    private SharedPreferences prefs(int profileId) {
-        return getSharedPreferences(PREF_PREFIX + profileId, MODE_PRIVATE);
+    private StateStore prefs(int profileId) {
+        return profilePrefs(this, profileId);
     }
 
     /**
@@ -2984,7 +3068,7 @@ public class MainActivity extends Activity {
      *  hapus benar-benar mengurangi jumlah, dan minimal 1 profil tetap
      *  tersisa (sesuai aturan deleteProfile). */
     public static int getProfileCount(Context ctx) {
-        int n = ctx.getSharedPreferences(PREF_SETTINGS, Context.MODE_PRIVATE)
+        int n = settingsPrefs(ctx)
                 .getInt(KEY_PROFILE_COUNT, 5);
         return Math.max(1, n);
     }
@@ -2994,21 +3078,25 @@ public class MainActivity extends Activity {
     }
 
     /** v3.4: akses prefs pengaturan dari ProxyActivity/ProxyApply
-     *  (pengaturan global + pool node + hasil tes). */
-    public static SharedPreferences settingsPrefs(Context ctx) {
-        return ctx.getSharedPreferences(PREF_SETTINGS, Context.MODE_PRIVATE);
+     *  (pengaturan global + pool node + hasil tes). v3.17: lewat
+     *  StateStore (segar dari disk, aman antar-proses :spaceN) —
+     *  bukan lagi SharedPreferences yang di-cache per proses. */
+    public static StateStore settingsPrefs(Context ctx) {
+        return StateStore.of(ctx, PREF_SETTINGS);
     }
 
     /** v3.4: akses prefs satu profil dari ProxyActivity/ProxyApply
      *  (penetapan node per-profil KEY_PROXY_NODE). */
-    public static SharedPreferences profilePrefs(Context ctx, int profileId) {
-        return ctx.getSharedPreferences(PREF_PREFIX + profileId,
-                Context.MODE_PRIVATE);
+    public static StateStore profilePrefs(Context ctx, int profileId) {
+        return StateStore.of(ctx, PREF_PREFIX + profileId);
     }
 
-    /** Status login DEFINITIF v1.5: flag halaman DAN cookie penanda login. */
+    /** Status login DEFINITIF v1.5: flag halaman DAN cookie penanda
+     *  login. v3.17: dibaca segar dari StateStore — tulisan proses
+     *  :spaceN (login di panel) langsung terlihat di halaman awal
+     *  tanpa restart (bug akun 3, 12 Des 2026). */
     private boolean isProfileLoggedIn(int profileId) {
-        SharedPreferences p = prefs(profileId);
+        StateStore p = prefs(profileId);
         return LoginStatus.isProfileLoggedIn(
                 p.getString(KEY_COOKIES, ""),
                 p.getBoolean(KEY_LOGIN_CONFIRMED, false));
@@ -3020,8 +3108,7 @@ public class MainActivity extends Activity {
      *  supaya seksi STATISTIK "Terakhir Login" tidak perlu mengurai
      *  string riwayat. */
     public static void recordLoginEvent(Context ctx, int profileId) {
-        SharedPreferences p = ctx.getSharedPreferences(
-                PREF_PREFIX + profileId, Context.MODE_PRIVATE);
+        StateStore p = profilePrefs(ctx, profileId);
         String now = new SimpleDateFormat("dd MMM yyyy HH:mm",
                 Locale.getDefault()).format(new Date());
         String hist = p.getString(KEY_LOGIN_HISTORY, "");
@@ -3040,7 +3127,7 @@ public class MainActivity extends Activity {
     // ---------- Tema MALAM/SIANG/SYSTEM (v1.5) ----------
 
     private String themeMode() {
-        return getSharedPreferences(PREF_SETTINGS, MODE_PRIVATE)
+        return settingsPrefs(this)
                 .getString(KEY_THEME, "system");
     }
 
@@ -3114,7 +3201,7 @@ public class MainActivity extends Activity {
         String cur = themeMode();
         String next = "system".equals(cur) ? "dark"
                 : "dark".equals(cur) ? "light" : "system";
-        getSharedPreferences(PREF_SETTINGS, MODE_PRIVATE)
+        settingsPrefs(this)
                 .edit().putString(KEY_THEME, next).apply();
         recreate();
     }
@@ -3314,7 +3401,7 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout buildCard(final int profileId) {
-        final SharedPreferences p = prefs(profileId);
+        final StateStore p = prefs(profileId);
         // v2.0: nama custom bila pernah diubah pengguna, "Akun Muse N"
         // bila belum. Dipakai kartu, toolbar browser (via intent),
         // dialog Pindah Profil, dan pesan dialog/toast.
@@ -3386,7 +3473,7 @@ public class MainActivity extends Activity {
         // v2.3: kartu profil yang sedang dibuka di browser ditandai
         // "(aktif)" hijau di samping nama (realtime, dari
         // KEY_ACTIVE_PROFILE yang ditulis BrowserActivity).
-        boolean isOpen = getSharedPreferences(PREF_SETTINGS, MODE_PRIVATE)
+        boolean isOpen = settingsPrefs(this)
                 .getInt(KEY_ACTIVE_PROFILE, -1) == profileId;
         if (isOpen) {
             String full = name + "  (aktif)";
@@ -3833,10 +3920,9 @@ public class MainActivity extends Activity {
                             // sesudah jeda supaya proses sempat mati).
                             deleteIsolatedWebViewDir(total);
                         }
-                        getSharedPreferences(PREF_SETTINGS, MODE_PRIVATE)
+                        settingsPrefs(MainActivity.this)
                                 .edit().putInt(KEY_PROFILE_GEN,
-                                        getSharedPreferences(PREF_SETTINGS,
-                                                MODE_PRIVATE).getInt(
+                                        settingsPrefs(MainActivity.this).getInt(
                                                 KEY_PROFILE_GEN, 0) + 1)
                                 .apply();
                         shiftProfilesDown(deletedId, total);
@@ -3863,7 +3949,7 @@ public class MainActivity extends Activity {
         // copyProfilePrefs di atas yang menggeser KEY_AVATAR_URL.
         ProfileAvatar.shiftAvatarFiles(this, deletedId, total);
         prefs(total).edit().clear().apply();
-        getSharedPreferences(PREF_SETTINGS, MODE_PRIVATE)
+        settingsPrefs(this)
                 .edit().putInt(KEY_PROFILE_COUNT, total - 1).apply();
     }
 
@@ -3873,8 +3959,8 @@ public class MainActivity extends Activity {
      *  harus impor ulang cookie profilnya sendiri, bukan mewarisi
      *  sesi profil yang dihapus / bergeser. */
     private void copyProfilePrefs(int fromId, int toId) {
-        SharedPreferences from = prefs(fromId);
-        SharedPreferences.Editor e = prefs(toId).edit();
+        StateStore from = prefs(fromId);
+        StateStore.Editor e = prefs(toId).edit();
         e.clear();
         for (java.util.Map.Entry<String, ?> en : from.getAll().entrySet()) {
             if (KEY_V37_MIGRATED.equals(en.getKey())) continue;
@@ -4174,7 +4260,7 @@ public class MainActivity extends Activity {
             }
             if (exists) continue;
             int n = getProfileCount() + 1;
-            getSharedPreferences(PREF_SETTINGS, MODE_PRIVATE)
+            settingsPrefs(this)
                     .edit().putInt(KEY_PROFILE_COUNT, n).apply();
             if (en.name != null && !en.name.trim().isEmpty()
                     && !en.name.equals("Akun Muse " + n)) {

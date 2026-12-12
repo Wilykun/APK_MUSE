@@ -25,7 +25,7 @@ $BT/aapt2 link -o $BUILD_DIR/app-unaligned.apk \
   --java $BUILD_DIR/gen \
   --auto-add-overlay \
   --min-sdk-version 21 --target-sdk-version 28 \
-  --version-code 37 --version-name 3.16 \
+  --version-code 38 --version-name 3.17 \
   $BUILD_DIR/compiled.zip
 
 echo "== 3. javac (Java 8 target, android.jar API 34) =="
@@ -41,6 +41,7 @@ javac -encoding UTF-8 -source 8 -target 8 -bootclasspath $ANDROID_JAR \
   $ROOT/app/src/main/java/com/wily/musemulti/MainActivity.java \
   $ROOT/app/src/main/java/com/wily/musemulti/BrowserActivity.java \
   $ROOT/app/src/main/java/com/wily/musemulti/LoginStatus.java \
+  $ROOT/app/src/main/java/com/wily/musemulti/StateStore.java \
   $ROOT/app/src/main/java/com/wily/musemulti/AvatarPick.java \
   $ROOT/app/src/main/java/com/wily/musemulti/ProfileAvatar.java \
   $ROOT/app/src/main/java/com/wily/musemulti/ProfileStats.java \
@@ -142,11 +143,11 @@ fi
 source $ROOT/keystore/keystore-pass.env
 $BT/apksigner sign --ks "$KS" --ks-pass "pass:$KS_PASS" --key-pass "pass:$KEY_PASS" \
   --ks-key-alias musemulti \
-  --out $ROOT/output/Muse-Multi-v3.16-release.apk $BUILD_DIR/app-aligned.apk
+  --out $ROOT/output/Muse-Multi-v3.17-release.apk $BUILD_DIR/app-aligned.apk
 
 echo "== 8. verifikasi =="
-$BT/apksigner verify --verbose --print-certs $ROOT/output/Muse-Multi-v3.16-release.apk
-$BT/aapt2 dump badging $ROOT/output/Muse-Multi-v3.16-release.apk
+$BT/apksigner verify --verbose --print-certs $ROOT/output/Muse-Multi-v3.17-release.apk
+$BT/aapt2 dump badging $ROOT/output/Muse-Multi-v3.17-release.apk
 ls -lh $ROOT/output/
-sha256sum $ROOT/output/Muse-Multi-v3.16-release.apk
+sha256sum $ROOT/output/Muse-Multi-v3.17-release.apk
 echo "BUILD OK"
