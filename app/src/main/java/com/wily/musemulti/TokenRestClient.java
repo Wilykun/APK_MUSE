@@ -114,6 +114,10 @@ public final class TokenRestClient {
             c.setRequestProperty("Sec-Fetch-Dest", "empty");
             c.setRequestProperty("Sec-Fetch-Mode", "cors");
             c.setRequestProperty("Sec-Fetch-Site", "same-origin");
+            // v3.18: fetch same-origin browser sungguhan juga
+            // mengirim Referer — samakan supaya request tidak
+            // terlihat asing bagi pemeriksa server.
+            c.setRequestProperty("Referer", "https://muse.ai/");
             c.setRequestProperty("Cookie", cookies);
             c.setInstanceFollowRedirects(false);
             int code = c.getResponseCode();
@@ -348,6 +352,15 @@ public final class TokenRestClient {
             c.setRequestProperty("Sec-Fetch-Dest", "empty");
             c.setRequestProperty("Sec-Fetch-Mode", "cors");
             c.setRequestProperty("Sec-Fetch-Site", "same-origin");
+            // v3.18: POST same-origin browser sungguhan mengirim
+            // Origin + Referer; tanpa Origin, pemeriksa CSRF
+            // server bisa menolak (401/403) sesi yang sebenarnya
+            // sah — satu 401 palsu dulu cukup membalik kartu
+            // jadi BELUM LOGIN ("logout sendiri", laporan Wily
+            // 19 Des 2026). Koroborasi streak di MainActivity
+            // adalah penjaga keduanya.
+            c.setRequestProperty("Origin", "https://muse.ai");
+            c.setRequestProperty("Referer", "https://muse.ai/");
             c.setRequestProperty("Cookie", cookies);
             c.setInstanceFollowRedirects(false);
             java.io.OutputStream out = c.getOutputStream();

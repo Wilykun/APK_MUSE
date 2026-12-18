@@ -3108,7 +3108,14 @@ public class BrowserActivity extends Activity {
             + "'button,a,[role=button],input[type=submit]');"
             + "for(var i=0;i<els.length;i++){var el=els[i];"
             + "var t=((el.innerText||el.value||'').toLowerCase()).trim();"
-            + "if(/log\\s*in|sign\\s*in|^masuk$/.test(t)"
+            // v3.18: regex BERJANGKAR PENUH — teks tombol harus
+            // PERSIS "log in"/"sign in"/"login"/"masuk". Regex lama
+            // tidak berjangkar sehingga tombol "Riwayat login" /
+            // "Login history" di halaman pengaturan (tanpa
+            // komposer) terbaca tombol login dan satu tick
+            // langsung memvonis logout (laporan Wily 19 Des 2026:
+            // logout sendiri sesudah beberapa hari).
+            + "if(/^\\s*(log\\s*in|sign\\s*in|login|masuk)\\s*$/.test(t)"
             + "&&(el.offsetParent!==null"
             + "||el.getClientRects().length>0))return '0';}"
             + "return '1';})()";
@@ -3151,12 +3158,21 @@ public class BrowserActivity extends Activity {
         checkPageLoginStatus(true);
     }
 
+    // v3.18: streak bukti-keluar untuk penjaga vonis logout
+    // (LoginStatus.resolveLoginVerdictGuarded). Satu tick halaman
+    // menyesatkan tidak lagi menghapus status login; logout
+    // sungguhan (cookie sesi live hilang) tetap seketika.
+    private int outEvidenceStreak = 0;
+    private long outEvidenceFirstAt = 0;
+
     private void checkPageLoginStatus(final boolean fromPageLoad) {
         if (webView == null || isFinishing() || isDestroyed()) return;
         if (pageLoadFailed) return;
         // Cookie segar dari CookieManager HIDUP dulu — cookie sesi
-        // bisa baru ditetapkan sesudah load (login SPA).
-        saveCookies(profileId);
+        // bisa baru ditetapkan sesudah load (login SPA). Vonis
+        // memakai cookie LIVE ini, bukan snapshot StateStore
+        // (snapshot kini tidak ditimpa keadaan lebih buruk).
+        final String liveCookies = saveCookies(profileId);
         try {
             webView.evaluateJavascript(LOGIN_CHECK_JS,
                     new ValueCallback<String>() {
@@ -3164,13 +3180,23 @@ public class BrowserActivity extends Activity {
                 public void onReceiveValue(String value) {
                     if (isFinishing() || isDestroyed()) return;
                     int dom = LoginStatus.domVerdict(value);
+                    long nowMs = System.currentTimeMillis();
+                    int prevStreak = outEvidenceStreak;
+                    outEvidenceStreak = LoginStatus.nextOutStreak(
+                            dom, liveCookies, outEvidenceStreak);
+                    if (outEvidenceStreak == 0) {
+                        outEvidenceFirstAt = 0;
+                    } else if (prevStreak == 0) {
+                        outEvidenceFirstAt = nowMs;
+                    }
+                    long streakSpan = outEvidenceFirstAt > 0
+                            ? nowMs - outEvidenceFirstAt : 0;
                     boolean wasConfirmed = prefs(profileId).getBoolean(
                             MainActivity.KEY_LOGIN_CONFIRMED, false);
-                    boolean confirmed = LoginStatus.resolveLoginVerdict(
-                            dom,
-                            prefs(profileId).getString(
-                                    MainActivity.KEY_COOKIES, ""),
-                            wasConfirmed);
+                    boolean confirmed =
+                            LoginStatus.resolveLoginVerdictGuarded(
+                            dom, liveCookies, wasConfirmed,
+                            outEvidenceStreak, streakSpan);
                     if (confirmed == wasConfirmed) {
                         // Tetap login: segarkan avatar/token hanya
                         // pada cek sesudah load (bukan tiap tick
@@ -3189,6 +3215,12 @@ public class BrowserActivity extends Activity {
                     if (confirmed) {
                         e.putLong(MainActivity.KEY_LOGIN_SINCE,
                                 System.currentTimeMillis());
+                        // v3.18: login terkonfirmasi — penanda sesi
+                        // berakhir + streak INVALID auth/check
+                        // dibersihkan.
+                        e.remove(MainActivity.KEY_SESSION_EXPIRED)
+                                .remove(MainActivity.KEY_AUTH_INVALID_STREAK)
+                                .remove(MainActivity.KEY_AUTH_INVALID_FIRST);
                         e.apply();
                         MainActivity.recordLoginEvent(
                                 BrowserActivity.this, profileId);
@@ -3197,7 +3229,13 @@ public class BrowserActivity extends Activity {
                         fetchTokenUsage();
                         startTokenPeriodicScan();
                     } else {
-                        e.remove(MainActivity.KEY_LOGIN_SINCE).apply();
+                        // v3.18: logout terkoroborasi — chip kartu
+                        // jujur "SESI BERAKHIR — LOGIN LAGI".
+                        e.remove(MainActivity.KEY_LOGIN_SINCE)
+                                .putBoolean(
+                                        MainActivity.KEY_SESSION_EXPIRED,
+                                        true)
+                                .apply();
                         // Logout — hentikan pindai token periodik.
                         stopTokenPeriodicScan();
                         // Logout — hapus avatar, kembali ke logo "M",
@@ -3837,8 +3875,19 @@ public class BrowserActivity extends Activity {
 
     // ---------- Cookie save / restore / clear ----------
 
-    /** Simpan cookie muse.ai profil ini ke StateStore privat (v3.17). */
-    private void saveCookies(int id) {
+    /** Simpan cookie muse.ai profil ini ke StateStore privat
+     *  (v3.17). Mengembalikan string cookie LIVE apa adanya.
+     *  v3.18 (laporan Wily 19 Des 2026: logout sendiri sesudah
+     *  beberapa hari): snapshot TIDAK lagi ditimpa tanpa syarat.
+     *  Bacaan live tanpa cookie sesi (CookieManager belum
+     *  termuat, halaman error, logout belum terkoroborasi) tidak
+     *  boleh mengosongkan snapshot sesi yang bagus —
+     *  LoginStatus.shouldReplaceCookieSnapshot yang memutuskan.
+     *  Snapshot segar ber-cookie-sesi dicap KEY_COOKIES_SAVED_AT
+     *  (kesegaran untuk koroborasi auth/check) dan mereset
+     *  streak INVALID lama (vonis atas cookie lama tidak lagi
+     *  relevan). CookieManager selalu di-flush ke disk. */
+    private String saveCookies(int id) {
         CookieManager cm = CookieManager.getInstance();
         Map<String, String> byName = new LinkedHashMap<String, String>();
         for (String domain : new String[]{"https://muse.ai", "https://www.muse.ai"}) {
@@ -3858,9 +3907,21 @@ public class BrowserActivity extends Activity {
         // v3.0 (BUG A): saring sekali lagi lewat dedupeCookieString —
         // getCookie bisa mengembalikan entri yang sama dua kali (dua
         // path/domain); string tersimpan tidak boleh punya duplikat.
-        prefs(id).edit().putString(MainActivity.KEY_COOKIES,
-                LoginStatus.dedupeCookieString(sb.toString())).apply();
+        String live = LoginStatus.dedupeCookieString(sb.toString());
+        String stored = prefs(id).getString(MainActivity.KEY_COOKIES, "");
+        if (LoginStatus.shouldReplaceCookieSnapshot(live, stored)) {
+            StateStore.Editor e = prefs(id).edit()
+                    .putString(MainActivity.KEY_COOKIES, live);
+            if (LoginStatus.authCookieCount(live) > 0) {
+                e.putLong(MainActivity.KEY_COOKIES_SAVED_AT,
+                        System.currentTimeMillis());
+                e.remove(MainActivity.KEY_AUTH_INVALID_STREAK)
+                        .remove(MainActivity.KEY_AUTH_INVALID_FIRST);
+            }
+            e.apply();
+        }
         cm.flush();
+        return live;
     }
 
     /** Pulihkan cookie tersimpan profil ini ke WebView, lalu jalankan `after`. */
@@ -3892,11 +3953,17 @@ public class BrowserActivity extends Activity {
                 done[0]++;
                 continue;
             }
-            cm.setCookie("https://muse.ai", cookie, new ValueCallback<Boolean>() {
+            // v3.18: pasang sebagai cookie PERSISTEN (Path/Secure/
+            // Expires) — restore "nama=nilai" polos menurunkan
+            // cookie persisten jadi session cookie yang bisa
+            // hilang saat proses mati/reboot ("logout sendiri").
+            final String persistent = LoginStatus.persistentCookie(
+                    cookie, System.currentTimeMillis());
+            cm.setCookie("https://muse.ai", persistent, new ValueCallback<Boolean>() {
                 @Override
                 public void onReceiveValue(Boolean value) {
                     CookieManager.getInstance().setCookie(
-                            "https://www.muse.ai", cookie, null);
+                            "https://www.muse.ai", persistent, null);
                     done[0]++;
                     if (done[0] >= parts.length) runAfterOnce.run();
                 }

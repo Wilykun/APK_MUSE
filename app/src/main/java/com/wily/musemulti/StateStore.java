@@ -311,6 +311,17 @@ public final class StateStore {
             File f = stateFile();
             if (f.exists()) {
                 String text = readFile(f);
+                // v3.18: file ADA tapi tidak terbaca / rusak —
+                // JANGAN lanjut menulis dari map kosong: itu
+                // menimpa seluruh state profil (cookie sesi +
+                // flag login) hanya karena satu bacaan gagal
+                // sesaat (kelas "logout sendiri"). Batalkan
+                // tulisan ini; tulisan berikutnya membaca ulang.
+                if (text == null && f.length() > 0) return false;
+                if (text != null && text.trim().length() > 2
+                        && decode(text).isEmpty()) {
+                    return false;
+                }
                 current = (text != null)
                         ? decode(text)
                         : new LinkedHashMap<String, Object>();
@@ -333,6 +344,13 @@ public final class StateStore {
             try {
                 out.write(encode(current).getBytes("UTF-8"));
                 out.flush();
+                // v3.18: fsync sebelum rename — state (cookie
+                // sesi + flag login) harus selamat dari mati
+                // daya/reboot mendadak, bukan hanya proses mati.
+                try {
+                    out.getFD().sync();
+                } catch (Exception ignored) {
+                }
             } finally {
                 out.close();
             }

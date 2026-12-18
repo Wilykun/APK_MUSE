@@ -303,6 +303,19 @@ public class MainActivity extends Activity {
     // BrowserActivity terisolasi mengonsumsi flag ini saat dibuka
     // (hapus cookie di prosesnya sendiri) atau langsung bila hidup.
     public static final String KEY_RESET_REQUESTED = "reset_requested";
+    // v3.18 (laporan Wily 19 Des 2026: login beberapa hari lalu
+    // logout sendiri): stempel kapan snapshot cookie terakhir
+    // disimpan dari panel + streak vonis INVALID auth/check +
+    // penanda sesi berakhir. Satu 401 atas snapshot basi TIDAK
+    // lagi membalik kartu (lihat LoginStatus.authCheckShould-
+    // FlipInvalid); sesi yang benar-benar berakhir tampil jujur
+    // "SESI BERAKHIR" di chip kartu, bukan diam-diam BELUM LOGIN.
+    public static final String KEY_COOKIES_SAVED_AT = "cookies_saved_at";
+    public static final String KEY_AUTH_INVALID_STREAK =
+            "auth_invalid_streak";
+    public static final String KEY_AUTH_INVALID_FIRST =
+            "auth_invalid_first";
+    public static final String KEY_SESSION_EXPIRED = "session_expired";
     // v3.7: broadcast hapus sesi profil (dipakai reset + hapus akun).
     public static final String ACTION_WIPE_PROFILE =
             "com.wily.musemulti.ACTION_WIPE_PROFILE";
@@ -1118,6 +1131,19 @@ public class MainActivity extends Activity {
      *  - INVALID (401) + flag true -> login_confirmed=false +
      *    hapus login_since (sesi kedaluwarsa/dicabut).
      *  - UNKNOWN (jaringan/404/5xx/HTML) -> TIDAK berubah.
+     * v3.18 (laporan Wily 19 Des 2026: logout sendiri sesudah
+     * beberapa hari): SATU 401 TIDAK LAGI membalik kartu.
+     * Snapshot cookie profil yang tidak dibuka berhari-hari bisa
+     * basi (hatch_sess terotasi di folder panelnya sendiri) —
+     * 401 atas snapshot basi bukan bukti sesi panel mati.
+     * INVALID kini dihitung streak-nya (KEY_AUTH_INVALID_*) dan
+     * hanya membalik sesudah koroborasi LoginStatus.authCheck-
+     * ShouldFlipInvalid (snapshot segar: 2x berjarak >=5 menit;
+     * snapshot basi: 3x membentang >=24 jam). VALID mereset
+     * streak + penanda sesi berakhir. Flip INVALID yang lolos
+     * koroborasi menyetel KEY_SESSION_EXPIRED supaya chip kartu
+     * jujur "SESI BERAKHIR — LOGIN LAGI". Bukti halaman panel
+     * tetap membalik status realtime seperti v3.17.
      * Sesudah ada yang berubah: kartu dibangun ulang + refresh
      * token dijadwalkan (profil yang baru terkonfirmasi langsung
      * ikut auto-token). State dibaca/ditulis segar lewat
@@ -1150,19 +1176,52 @@ public class MainActivity extends Activity {
                     }
                     StateStore p = prefs(id);
                     boolean was = p.getBoolean(KEY_LOGIN_CONFIRMED, false);
-                    if (verdict == TokenRestClient.SESSION_VALID && !was) {
-                        p.edit().putBoolean(KEY_LOGIN_CONFIRMED, true)
-                                .putLong(KEY_LOGIN_SINCE,
-                                        System.currentTimeMillis())
-                                .apply();
-                        recordLoginEvent(MainActivity.this, id);
-                        changed = true;
-                    } else if (verdict == TokenRestClient.SESSION_INVALID
-                            && was) {
-                        p.edit().putBoolean(KEY_LOGIN_CONFIRMED, false)
-                                .remove(KEY_LOGIN_SINCE)
-                                .apply();
-                        changed = true;
+                    long nowMs = System.currentTimeMillis();
+                    if (verdict == TokenRestClient.SESSION_VALID) {
+                        // Sesi sah: streak INVALID + penanda sesi
+                        // berakhir selalu direset (v3.18).
+                        StateStore.Editor e = p.edit()
+                                .remove(KEY_AUTH_INVALID_STREAK)
+                                .remove(KEY_AUTH_INVALID_FIRST)
+                                .remove(KEY_SESSION_EXPIRED);
+                        if (!was) {
+                            e.putBoolean(KEY_LOGIN_CONFIRMED, true)
+                                    .putLong(KEY_LOGIN_SINCE, nowMs);
+                            recordLoginEvent(MainActivity.this, id);
+                            changed = true;
+                        }
+                        e.apply();
+                    } else if (verdict
+                            == TokenRestClient.SESSION_INVALID && was) {
+                        // v3.18: satu 401 tidak membalik kartu —
+                        // hitung streak, balik hanya sesudah
+                        // koroborasi (snapshot basi berhari-hari
+                        // bisa 401 padahal sesi panel sehat).
+                        int streak = p.getInt(KEY_AUTH_INVALID_STREAK, 0);
+                        long first = p.getLong(KEY_AUTH_INVALID_FIRST, 0);
+                        if (streak <= 0 || first <= 0) {
+                            streak = 1;
+                            first = nowMs;
+                        } else {
+                            streak++;
+                        }
+                        long savedAt = p.getLong(KEY_COOKIES_SAVED_AT, 0);
+                        if (LoginStatus.authCheckShouldFlipInvalid(
+                                streak, first, nowMs, savedAt)) {
+                            p.edit().putBoolean(KEY_LOGIN_CONFIRMED,
+                                            false)
+                                    .remove(KEY_LOGIN_SINCE)
+                                    .remove(KEY_AUTH_INVALID_STREAK)
+                                    .remove(KEY_AUTH_INVALID_FIRST)
+                                    .putBoolean(KEY_SESSION_EXPIRED, true)
+                                    .apply();
+                            changed = true;
+                        } else {
+                            p.edit().putInt(KEY_AUTH_INVALID_STREAK,
+                                            streak)
+                                    .putLong(KEY_AUTH_INVALID_FIRST, first)
+                                    .apply();
+                        }
                     }
                 }
                 if (changed) {
@@ -2000,10 +2059,16 @@ public class MainActivity extends Activity {
             for (String raw : parts) {
                 String part = raw.trim();
                 if (part.isEmpty() || part.indexOf('=') <= 0) continue;
+                // v3.18: pasang sebagai cookie PERSISTEN (Path/
+                // Secure/Expires) — tanpa itu cookie turun kelas
+                // jadi session cookie yang bisa hilang saat
+                // proses mati ("logout sendiri" sesudah hari).
+                final String persistent = LoginStatus.persistentCookie(
+                        part, System.currentTimeMillis());
                 for (String host : new String[]{"https://muse.ai",
                         "https://www.muse.ai"}) {
                     pending.incrementAndGet();
-                    cm.setCookie(host, part, new ValueCallback<Boolean>() {
+                    cm.setCookie(host, persistent, new ValueCallback<Boolean>() {
                         @Override public void onReceiveValue(Boolean ok) {
                             if (pending.decrementAndGet() == 0) finish.run();
                         }
@@ -3549,16 +3614,22 @@ public class MainActivity extends Activity {
         // centang polos; padding lebih lega (12dp/8dp) + jarak ikon
         // 8dp. Teks + posisi + fungsi TIDAK berubah.
         TextView chip = new TextView(this);
+        // v3.18: sesi yang berakhir terkoroborasi tampil jujur
+        // "SESI BERAKHIR — LOGIN LAGI" (amber), dibedakan dari
+        // profil yang memang belum pernah login.
+        boolean expired = !active
+                && p.getBoolean(KEY_SESSION_EXPIRED, false);
         chip.setText(active
                 ? "COOKIE TERSIMPAN  (" + count + ")"
+                : expired ? "SESI BERAKHIR — LOGIN LAGI"
                 : "BELUM LOGIN");
         chip.setCompoundDrawablesWithIntrinsicBounds(
                 iconSmall(active ? R.drawable.ic_cookie : R.drawable.ic_circle,
-                        active ? GREEN : MUTED), null, null, null);
+                        active ? GREEN : expired ? AMBER : MUTED), null, null, null);
         chip.setCompoundDrawablePadding(dp(8));
         chip.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         chip.setTextSize(11);
-        chip.setTextColor(active ? GREEN : MUTED);
+        chip.setTextColor(active ? GREEN : expired ? AMBER : MUTED);
         chip.setBackground(chipBg(active));
         chip.setPadding(dp(12), dp(8), dp(12), dp(8));
         LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
@@ -3734,6 +3805,10 @@ public class MainActivity extends Activity {
                                         .remove(KEY_AVATAR_URL)
                                         .remove(KEY_AVATAR_MANUAL)
                                         .remove(KEY_V37_MIGRATED)
+                                        .remove(KEY_COOKIES_SAVED_AT)
+                                        .remove(KEY_AUTH_INVALID_STREAK)
+                                        .remove(KEY_AUTH_INVALID_FIRST)
+                                        .remove(KEY_SESSION_EXPIRED)
                                         .apply();
                                 // v1.8: hapus juga file avatar — tampilan
                                 // kembali ke logo "M" (bukan foto akun lama).

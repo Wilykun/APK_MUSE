@@ -98,6 +98,32 @@ package com.wily.musemulti;
  * supaya false-positive v1.5 tidak kembali. "hatch_gw"/
  * "hatch_native_auth_device"/"datr" SENGAJA tidak dihitung:
  * routing/UUID perangkat bukan bukti login.
+ *
+ * PERBAIKAN v3.18 (laporan Wily 19 Des 2026 03:58 WIB: sudah login
+ * beberapa hari lalu LOGOUT SENDIRI) — audit menemukan beberapa
+ * jalur vonis logout PALSU yang bisa membalik status walau sesi
+ * panel masih sehat, plus jalur kehilangan sesi sungguhan:
+ *  1. Vonis DOM lama: SATU tick "tombol login terlihat" langsung
+ *     logout. Regex-nya tidak berjangkar (/log\s*in|.../) sehingga
+ *     tombol "Riwayat login"/"Login history" di halaman
+ *     pengaturan (tanpa komposer) ikut terbaca tombol login.
+ *  2. auth/check lama: SATU respons 401 langsung membalik kartu
+ *     jadi BELUM LOGIN — padahal cookie snapshot bisa basi
+ *     (rotasi hatch_sess di panel yang tidak dibuka berhari-hari),
+ *     jadi 401-nya soal snapshot lama, bukan sesi panel.
+ *  3. saveCookies lama menimpa snapshot cookie TANPA SYARAT —
+ *     CookieManager yang belum termuat / halaman error bisa
+ *     mengosongkan snapshot sesi yang bagus.
+ *  4. restoreCookies memasang cookie "nama=nilai" TANPA
+ *     Expires/Max-Age — cookie persisten turun kelas jadi cookie
+ *     sesi (session cookie) yang bisa hilang saat proses mati.
+ * Perbaikan v3.18 (semua logika murninya di kelas ini, dites
+ * TestV318): vonis logout butuh KOROBORASI (bukti halaman +
+ * cookie sesi live hilang = langsung; bukti halaman saja =
+ * beruntun 3 tick berjarak >=6 detik), regex tombol login
+ * berjangkar penuh, snapshot tidak pernah ditimpa keadaan yang
+ * lebih buruk, cookie pulihan dibuat persisten, dan 401
+ * auth/check butuh pengulangan berjarak sebelum membalik kartu.
  */
 public final class LoginStatus {
 
@@ -333,5 +359,141 @@ public final class LoginStatus {
                     ? true : wasConfirmed;
         }
         return wasConfirmed;
+    }
+
+    // ---- Penjaga vonis logout (v3.18) ----
+    // Laporan Wily 19 Des 2026: login beberapa hari lalu logout
+    // sendiri. Vonis lama (resolveLoginVerdict) membalik status
+    // pada SATU tick DOM_LOGGED_OUT — satu halaman pengaturan
+    // tanpa komposer yang memuat tombol berteks mengandung
+    // "login" cukup untuk menghapus login_since + avatar dan
+    // membalik kartu, walau sesi panel sehat. Vonis terjaga:
+    //  - DOM_LOGGED_IN + cookie sesi LIVE ada -> true (login
+    //    realtime v3.17 dipertahankan), streak direset.
+    //  - DOM_LOGGED_OUT + cookie sesi LIVE HILANG -> false
+    //    SEKETIKA (logout sungguhan: server menghapus hatch_sess;
+    //    dua sinyal sepakat, realtime dipertahankan).
+    //  - DOM_LOGGED_OUT tapi cookie sesi live MASIH ADA (sesi
+    //    dicabut server-side, atau halaman menyesatkan) -> false
+    //    hanya sesudah LOGOUT_STREAK_REQUIRED tick bukti-keluar
+    //    beruntun yang membentang >= LOGOUT_STREAK_MIN_SPAN_MS.
+    //  - DOM_UNKNOWN + cookie live hilang -> bukti keluar lemah:
+    //    ikut streak yang sama (tombol login berteks lain, mis.
+    //    "Log in with Google", tidak tertangkap regex berjangkar).
+    //  - DOM_UNKNOWN + cookie live ada -> netral: vonis + streak
+    //    dipertahankan (halaman pengaturan/transisi).
+    // Cookie yang dinilai adalah cookie LIVE CookieManager proses
+    // panel ini (bukan snapshot StateStore yang kini sengaja tidak
+    // ditimpa keadaan lebih buruk — lihat shouldReplaceCookie-
+    // Snapshot), supaya logout sungguhan tetap terbaca seketika.
+    public static final int LOGOUT_STREAK_REQUIRED = 3;
+    public static final long LOGOUT_STREAK_MIN_SPAN_MS = 6000;
+
+    /** Streak bukti-keluar berikutnya sesudah satu tick cek.
+     *  Bukti keluar = DOM_LOGGED_OUT, atau DOM_UNKNOWN tanpa
+     *  cookie sesi live. DOM_LOGGED_IN mereset; DOM_UNKNOWN
+     *  dengan cookie live netral (streak dipertahankan). */
+    public static int nextOutStreak(int dom, String liveCookies,
+            int streak) {
+        if (dom == DOM_LOGGED_IN) return 0;
+        if (dom == DOM_LOGGED_OUT) return streak + 1;
+        if (authCookieCount(liveCookies) == 0) return streak + 1;
+        return streak;
+    }
+
+    /** Vonis login terjaga v3.18. streak = streak bukti-keluar
+     *  TERMASUK tick ini (nextOutStreak), streakSpanMs = jarak
+     *  tick bukti-keluar pertama..sekarang. Murni + dites. */
+    public static boolean resolveLoginVerdictGuarded(int dom,
+            String liveCookies, boolean wasConfirmed, int streak,
+            long streakSpanMs) {
+        boolean hasAuth = authCookieCount(liveCookies) > 0;
+        if (dom == DOM_LOGGED_IN) {
+            return hasAuth ? true : wasConfirmed;
+        }
+        if (dom == DOM_LOGGED_OUT && !hasAuth) return false;
+        if (streak >= LOGOUT_STREAK_REQUIRED
+                && streakSpanMs >= LOGOUT_STREAK_MIN_SPAN_MS) {
+            return false;
+        }
+        return wasConfirmed;
+    }
+
+    /** v3.18: bolehkah snapshot cookie tersimpan ditimpa keadaan
+     *  live? TIDAK bila snapshot memuat cookie sesi tapi keadaan
+     *  live tidak (CookieManager belum termuat, halaman error,
+     *  atau logout yang belum terkoroborasi) — snapshot bagus
+     *  tidak boleh dikosongkan bacaan sesaat. Keadaan live yang
+     *  memuat cookie sesi selalu menang (rotasi/login baru).
+     *  Keduanya tanpa cookie sesi: keadaan terbaru disimpan. */
+    public static boolean shouldReplaceCookieSnapshot(String live,
+            String stored) {
+        if (authCookieCount(live) > 0) return true;
+        return authCookieCount(stored) == 0;
+    }
+
+    /** v3.18: buat satu entri cookie "nama=nilai" jadi PERSISTEN
+     *  untuk dipasang ulang ke CookieManager. Restore lama
+     *  memasang tanpa Expires/Max-Age/Path/Secure sehingga cookie
+     *  persisten turun kelas jadi session cookie yang bisa
+     *  hilang saat proses mati/reboot (kelas "logout sendiri"
+     *  sesudah beberapa hari). Entri yang sudah membawa
+     *  Expires/Max-Age dibiarkan apa adanya. Masa 180 hari hanya
+     *  soal klien tetap menyodorkan cookie; kesahihan sesi tetap
+     *  diputuskan server (auth/check + bukti halaman). */
+    public static final long RESTORED_COOKIE_MAX_AGE_MS =
+            180L * 24 * 60 * 60 * 1000;
+
+    public static String persistentCookie(String part, long nowMillis) {
+        if (part == null) return "";
+        String t = part.trim();
+        String lower = t.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("expires=") || lower.contains("max-age=")) {
+            return t;
+        }
+        java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat(
+                "EEE, dd MMM yyyy HH:mm:ss 'GMT'", java.util.Locale.US);
+        fmt.setTimeZone(java.util.TimeZone.getTimeZone("GMT"));
+        String expires = fmt.format(new java.util.Date(
+                nowMillis + RESTORED_COOKIE_MAX_AGE_MS));
+        return t + "; Path=/; Secure; Expires=" + expires;
+    }
+
+    // ---- Koroborasi auth/check (v3.18) ----
+    // Satu 401 TIDAK LAGI membalik kartu. Snapshot cookie bisa
+    // basi berhari-hari (profil terisolasi tidak dibuka; panel
+    // merotasi hatch_sess di folder WebView-nya sendiri yang
+    // tidak bisa dibaca proses utama) — 401 atas snapshot basi
+    // bukan bukti sesi panel mati. Aturan:
+    //  - Snapshot SEGAR (disimpan <=48 jam lalu): 2x INVALID
+    //    beruntun berjarak >=5 menit -> sesi memang berakhir.
+    //  - Snapshot BASI / umur tidak diketahui (snapshot lama
+    //    sebelum v3.18): 3x INVALID membentang >=24 jam.
+    // VALID selalu mereset streak (di pemanggil). Bukti halaman
+    // panel tetap membalik status realtime — jalur ini hanya
+    // untuk kartu beranda tanpa membuka panel.
+    public static final long AUTH_SNAPSHOT_FRESH_MS =
+            48L * 60 * 60 * 1000;
+    public static final long AUTH_INVALID_MIN_GAP_MS = 5L * 60 * 1000;
+    public static final long AUTH_INVALID_STALE_SPAN_MS =
+            24L * 60 * 60 * 1000;
+
+    /** True bila streak INVALID auth/check (termasuk yang baru)
+     *  cukup kuat untuk membalik kartu jadi belum login.
+     *  cookiesSavedAt = kapan snapshot cookie terakhir disimpan
+     *  dari panel (0 = tidak diketahui). Murni + dites. */
+    public static boolean authCheckShouldFlipInvalid(int streak,
+            long firstInvalidAt, long now, long cookiesSavedAt) {
+        if (streak <= 0 || firstInvalidAt <= 0 || now < firstInvalidAt) {
+            return false;
+        }
+        boolean fresh = cookiesSavedAt > 0
+                && now - cookiesSavedAt <= AUTH_SNAPSHOT_FRESH_MS;
+        if (fresh) {
+            return streak >= 2
+                    && now - firstInvalidAt >= AUTH_INVALID_MIN_GAP_MS;
+        }
+        return streak >= 3
+                && now - firstInvalidAt >= AUTH_INVALID_STALE_SPAN_MS;
     }
 }
