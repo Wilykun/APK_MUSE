@@ -42,7 +42,12 @@ public final class TokenSyncScheduler {
             b.setPersisted(false);
             JobScheduler js = (JobScheduler) ctx.getSystemService(
                     Context.JOB_SCHEDULER_SERVICE);
-            if (js != null) js.schedule(b.build());
+            // v3.19: jangan jadwalkan ulang bila job sudah pending —
+            // membuka aplikasi lebih sering dari 15 menit dulu terus
+            // menggeser jadwal background (kelaparan sync).
+            if (js != null && js.getPendingJob(JOB_ID) == null) {
+                js.schedule(b.build());
+            }
         } catch (Exception ignored) {
             // JobScheduler tidak tersedia / gagal — refresh
             // foreground tetap jalan; bukan kondisi fatal.

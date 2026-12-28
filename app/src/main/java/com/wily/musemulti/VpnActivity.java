@@ -150,12 +150,12 @@ public class VpnActivity extends Activity {
     private void resolveTheme() {
         if (isDarkTheme()) {
             BG = 0xFF0B1210;
-            CARD = 0xCC121E19;
+            CARD = 0xE6121E19;
             GREEN = 0xFF4ADE80; GREEN_DARK = 0xFF16A34A;
             TEXT = 0xFFEAFFF3; MUTED = 0xFFA9C6B4;
         } else {
             BG = 0xFFF2F5F2;
-            CARD = 0xCCFFFFFF;
+            CARD = 0xE6FFFFFF;
             GREEN = 0xFF16A34A; GREEN_DARK = 0xFF15803D;
             TEXT = 0xFF0F1F16; MUTED = 0xFF4B6355;
         }
@@ -168,6 +168,28 @@ public class VpnActivity extends Activity {
         setContentView(buildLayout(isDarkTheme()));
         loadCache();
         uiHandler.post(pollRunnable);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // v3.19: halaman VPN ikut kunci PIN (dulu bisa diakses
+        // sesudah timeout) + poll hanya saat tampil.
+        if (LockStore.needsLock(this)) {
+            Intent lock = new Intent(this, LockActivity.class);
+            lock.putExtra(LockActivity.EXTRA_MODE, LockActivity.MODE_UNLOCK);
+            startActivity(lock);
+            finish();
+            return;
+        }
+        uiHandler.removeCallbacks(pollRunnable);
+        uiHandler.post(pollRunnable);
+    }
+
+    @Override
+    protected void onPause() {
+        uiHandler.removeCallbacks(pollRunnable);
+        super.onPause();
     }
 
     @Override
@@ -683,7 +705,7 @@ public class VpnActivity extends Activity {
                     .append("\n");
             sb.append("Negara: ").append(MuseVpnService.currentCountry)
                     .append("\n");
-            sb.append("IP keluar: ").append(MuseVpnService.remoteIp)
+            sb.append("Server: ").append(MuseVpnService.remoteIp)
                     .append("  •  IP lokal: ")
                     .append(MuseVpnService.currentIp).append("\n");
             sb.append("Durasi: ")

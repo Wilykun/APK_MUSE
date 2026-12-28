@@ -148,7 +148,7 @@ public class ProxyActivity extends Activity {
     private void resolveTheme() {
         if (isDarkTheme()) {
             BG = 0xFF0B1210;
-            CARD = 0xCC121E19; CARD2 = 0xCC0F1A15;
+            CARD = 0xE6121E19; CARD2 = 0xE60F1A15;
             BORDER = 0xFF2A4A3A; GREEN = 0xFF4ADE80; GREEN_DARK = 0xFF16A34A;
             GREEN_DEEP = 0xFF0F2A1E; TEXT = 0xFFEAFFF3; MUTED = 0xFFA9C6B4;
             RED = 0xFFF87171; RED_BORDER = 0xFF7A3A3A; RED_BG = 0xFF3A0F0F;
@@ -157,7 +157,7 @@ public class ProxyActivity extends Activity {
             PRIMARY_BTN_TEXT = 0xFF052E16;
         } else {
             BG = 0xFFF2F5F2;
-            CARD = 0xCCFFFFFF; CARD2 = 0xCCE8EFEA;
+            CARD = 0xE6FFFFFF; CARD2 = 0xE6E8EFEA;
             BORDER = 0xFFC8D8CE; GREEN = 0xFF16A34A; GREEN_DARK = 0xFF15803D;
             GREEN_DEEP = 0xFFDCFCE7; TEXT = 0xFF0F1F16; MUTED = 0xFF4B6355;
             RED = 0xFFDC2626; RED_BORDER = 0xFFE5A3A3; RED_BG = 0xFFFEE2E2;
@@ -386,6 +386,14 @@ public class ProxyActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (LockStore.needsLock(this)) {
+            android.content.Intent lock = new android.content.Intent(
+                    this, LockActivity.class);
+            lock.putExtra(LockActivity.EXTRA_MODE, LockActivity.MODE_UNLOCK);
+            startActivity(lock);
+            finish();
+            return;
+        }
         loadData();
         rebuildAll();
     }
@@ -1032,7 +1040,8 @@ public class ProxyActivity extends Activity {
                             "MuseMulti-ProxyTest/3.6");
                     int code = conn.getResponseCode();
                     ms = android.os.SystemClock.elapsedRealtime() - t0;
-                    if (code >= 100 && code < 600) {
+                    // v3.19: 407/403/502 BUKAN OK — hanya 2xx/3xx.
+                    if (code >= 200 && code < 400) {
                         status = ProxyStore.TEST_OK;
                     }
                 } catch (Exception ignored) {

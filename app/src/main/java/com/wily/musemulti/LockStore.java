@@ -124,7 +124,19 @@ public final class LockStore {
                 } catch (Exception ignored) {
                 }
             }
-            tmp.renameTo(file(ctx));
+            if (!tmp.renameTo(file(ctx))) {
+                // Rename gagal (mis. lintas filesystem): tulis langsung
+                // supaya state kunci tidak diam-diam hilang.
+                java.io.FileOutputStream out2 =
+                        new java.io.FileOutputStream(file(ctx));
+                try {
+                    out2.write(j.toString().getBytes("UTF-8"));
+                    out2.getFD().sync();
+                } finally {
+                    try { out2.close(); } catch (Exception ignored) {}
+                }
+                tmp.delete();
+            }
         } catch (Exception ignored) {
             // Gagal simpan — state lama tetap di disk; cek berikutnya
             // tetap fail-closed (terkunci) karena unlocked tidak ikut
@@ -176,7 +188,9 @@ public final class LockStore {
      */
     public static void touchSession(Context ctx) {
         State s = load(ctx);
-        if (s.enabled && s.unlocked) {
+        // v3.19 (bug audit): sesi yang SUDAH kedaluwarsa tidak boleh
+        // dihidupkan lagi oleh interaksi berikutnya tanpa PIN.
+        if (s.enabled && isUnlockedState(s)) {
             s.unlockedAt = System.currentTimeMillis();
             save(ctx, s);
         }

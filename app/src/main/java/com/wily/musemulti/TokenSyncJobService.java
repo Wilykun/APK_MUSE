@@ -31,12 +31,14 @@ import java.util.ArrayList;
  */
 public class TokenSyncJobService extends JobService {
 
+    private volatile boolean stopped = false;
+
     @Override
     public boolean onStartJob(final JobParameters params) {
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
-                    syncAll(TokenSyncJobService.this);
+                    syncAll(TokenSyncJobService.this, TokenSyncJobService.this);
                 } finally {
                     try {
                         jobFinished(params, false);
@@ -50,15 +52,21 @@ public class TokenSyncJobService extends JobService {
 
     @Override
     public boolean onStopJob(JobParameters params) {
+        stopped = true; // v3.19: benar-benar hentikan loop sync
         return false;
     }
 
     /** Sinkronisasi semua profil login. Mengembalikan jumlah profil
      *  yang nilainya berhasil diperbarui. */
     static int syncAll(Context ctx) {
+        return syncAll(ctx, null);
+    }
+
+    static int syncAll(Context ctx, TokenSyncJobService svc) {
         int updated = 0;
         ArrayList<Integer> ids = TokenRestClient.loggedInProfileIds(ctx);
         for (int id : ids) {
+            if (svc != null && svc.stopped) break;
             try {
                 TokenRestClient.Result r =
                         TokenRestClient.fetchForProfile(ctx, id);

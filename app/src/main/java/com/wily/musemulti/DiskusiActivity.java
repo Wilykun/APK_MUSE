@@ -129,13 +129,13 @@ public class DiskusiActivity extends Activity {
     private void resolveTheme() {
         if (isDarkTheme()) {
             BG = 0xFF0B1210;
-            CARD = 0xCC121E19;
+            CARD = 0xE6121E19;
             BORDER = 0xFF2A4A3A; GREEN = 0xFF4ADE80; GREEN_DARK = 0xFF16A34A;
             GREEN_DEEP = 0xFF0F2A1E; TEXT = 0xFFEAFFF3; MUTED = 0xFFA9C6B4;
             AMBER = 0xFFFBBF24;
         } else {
             BG = 0xFFF2F5F2;
-            CARD = 0xCCFFFFFF;
+            CARD = 0xE6FFFFFF;
             BORDER = 0xFFC8D8CE; GREEN = 0xFF16A34A; GREEN_DARK = 0xFF15803D;
             GREEN_DEEP = 0xFFDCFCE7; TEXT = 0xFF0F1F16; MUTED = 0xFF4B6355;
             AMBER = 0xFFD97706;
@@ -349,6 +349,10 @@ public class DiskusiActivity extends Activity {
             finish();
             return;
         }
+        if (panelWebView != null) panelWebView.onResume();
+        profileCount = Math.min(MainActivity.getProfileCount(this),
+                DiskusiLogic.MAX_PANELS);
+        if (profileCount < 1) profileCount = 1;
         if (tabButtons != null) refreshTabs();
         // v3.8: tema web ikut tema aplikasi (SYSTEM/MALAM/SIANG) —
         // terapkan ulang tiap kembali ke ruangan.
@@ -360,7 +364,7 @@ public class DiskusiActivity extends Activity {
         // v3.8: hentikan guard tema web saat dijeda (hemat baterai;
         // dinyalakan lagi di onResume/apply).
         if (webDarkMode != null) webDarkMode.cancel();
-        LockStore.touchSession(this);
+        if (panelWebView != null) panelWebView.onPause();
         super.onPause();
     }
 
@@ -464,7 +468,7 @@ public class DiskusiActivity extends Activity {
         closeBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
         closeBtn.setContentDescription("Keluar ruangan");
         LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(
-                dp(44), dp(44));
+                dp(48), dp(48));
         closeBtn.setLayoutParams(closeLp);
         closeBtn.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -562,6 +566,8 @@ public class DiskusiActivity extends Activity {
         WebSettings st = wv.getSettings();
         st.setJavaScriptEnabled(true);
         st.setDomStorageEnabled(true);
+        st.setAllowFileAccess(false);
+        st.setAllowContentAccess(false);
         try {
             String defUa = WebSettings.getDefaultUserAgent(this);
             st.setUserAgentString(ProfileStats.chromeUserAgent(defUa));
@@ -603,10 +609,7 @@ public class DiskusiActivity extends Activity {
                                 + " crash — panel dimuat ulang. "
                                 + "Login aman.",
                         Toast.LENGTH_LONG).show();
-                try {
-                    view.reload();
-                } catch (Exception ignored) {
-                }
+                recreate(); // WebView renderer mati harus dibuat ulang
                 return true;
             }
         });
@@ -699,7 +702,8 @@ public class DiskusiActivity extends Activity {
                                     refreshPanelNames();
                                     refreshTabs();
                                     sendBroadcast(new Intent(ACTION_NAMES)
-                                            .setPackage(getPackageName()));
+                                            .setPackage(getPackageName()),
+                                            "com.wily.musemulti.permission.INTERNAL");
                                     Toast.makeText(DiskusiActivity.this,
                                             "Nama default dihapus — panel "
                                                     + "diberi nama acak: "
@@ -723,7 +727,8 @@ public class DiskusiActivity extends Activity {
                                         DiskusiActivity.this, index, name)) {
                                     refreshTabs();
                                     sendBroadcast(new Intent(ACTION_NAMES)
-                                            .setPackage(getPackageName()));
+                                            .setPackage(getPackageName()),
+                                            "com.wily.musemulti.permission.INTERNAL");
                                 } else {
                                     Toast.makeText(DiskusiActivity.this,
                                             "Nama panel gagal disimpan.",
@@ -757,7 +762,8 @@ public class DiskusiActivity extends Activity {
         IntentFilter filter = new IntentFilter();
         filter.addAction(ACTION_NAMES);
         filter.addAction(ACTION_EXIT);
-        registerReceiver(receiver, filter);
+        registerReceiver(receiver, filter,
+                "com.wily.musemulti.permission.INTERNAL", null);
     }
 
 
@@ -776,7 +782,8 @@ public class DiskusiActivity extends Activity {
             // bukan cuma yang ini — kalau tidak, Back hanya membuka
             // panel di bawahnya di tumpukan.
             sendBroadcast(new Intent(ACTION_EXIT)
-                    .setPackage(getPackageName()));
+                    .setPackage(getPackageName()),
+                    "com.wily.musemulti.permission.INTERNAL");
             finish();
         }
     }

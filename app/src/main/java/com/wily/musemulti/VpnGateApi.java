@@ -314,21 +314,37 @@ public final class VpnGateApi {
         for (String rawLine : lines) {
             String line = rawLine.replace("\r", "");
             String t = line.trim().toLowerCase(java.util.Locale.US);
-            if (t.startsWith("management")) continue;
-            if (t.startsWith("up ") || t.startsWith("down ")
-                    || t.startsWith("route-up")
-                    || t.startsWith("ipchange")
-                    || t.startsWith("client-connect")
-                    || t.startsWith("plugin")
-                    || t.startsWith("script-security")
-                    || t.startsWith("user ") || t.startsWith("group ")
-                    || t.startsWith("dev tap")
-                    || t.startsWith("comp-lzo")
-                    || t.startsWith("compress ")
-                    || t.startsWith("auth-user-pass")
-                    || t.equals("daemon")) {
+            // v3.19 (audit): token pertama direktif (tab/spasi sama
+            // saja — "up\t/script" dulu lolos). Blokir direktif
+            // script/file/proxy/log yang tidak pernah dibutuhkan
+            // config VPNGate inline (<ca>/<cert>/<key> tetap lolos
+            // karena tokennya "<ca>" dsb, bukan "ca").
+            String dir = t.split("[\\s=?]", 2)[0];
+            if (dir.startsWith("management") || dir.equals("up")
+                    || dir.equals("down") || dir.equals("route-up")
+                    || dir.equals("route-pre-up")
+                    || dir.equals("ipchange")
+                    || dir.equals("client-connect")
+                    || dir.equals("client-disconnect")
+                    || dir.equals("plugin")
+                    || dir.equals("script-security")
+                    || dir.equals("user") || dir.equals("group")
+                    || dir.equals("comp-lzo") || dir.equals("compress")
+                    || dir.equals("auth-user-pass")
+                    || dir.equals("auth-user-pass-verify")
+                    || dir.equals("tls-verify") || dir.equals("iproute")
+                    || dir.equals("dev-node") || dir.equals("log")
+                    || dir.equals("log-append") || dir.equals("status")
+                    || dir.equals("writepid") || dir.equals("http-proxy")
+                    || dir.equals("socks-proxy") || dir.equals("ca")
+                    || dir.equals("cert") || dir.equals("key")
+                    || dir.equals("pkcs12") || dir.equals("crl-verify")
+                    || dir.equals("daemon") || dir.equals("chroot")
+                    || dir.equals("cd") || dir.equals("tmp-dir")) {
                 continue;
             }
+            if (t.startsWith("dev tap") || t.startsWith("dev\ttap")) continue;
+            if (t.equals("cipher none") || t.equals("auth none")) continue;
             sb.append(line).append("\n");
         }
         return sb.toString();

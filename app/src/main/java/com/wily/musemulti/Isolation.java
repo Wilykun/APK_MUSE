@@ -81,10 +81,27 @@ public final class Isolation {
      * tetap murni (tanpa import Android).
      */
     public static String browserActivityClassName(int profileId) {
-        if (isIsolatedSlot(profileId)) {
+        return browserActivityClassName(profileId, true);
+    }
+
+    /** v3.19 (bug audit): di API <28 subclass :spaceN TETAP jalan di
+     *  proses terpisah (android:process selalu berlaku) tetapi tanpa
+     *  setDataDirectorySuffix — beberapa proses berbagi folder data
+     *  WebView yang sama = kontaminasi sesi. Jadi tanpa dukungan
+     *  isolasi, SEMUA profil memakai BrowserActivity proses utama
+     *  (legacy cookie-swap yang benar-benar satu proses). */
+    public static String browserActivityClassName(int profileId,
+            boolean isolationSupported) {
+        if (isolationSupported && isIsolatedSlot(profileId)) {
             return "com.wily.musemulti.BrowserActivity" + profileId;
         }
         return "com.wily.musemulti.BrowserActivity";
+    }
+
+    /** True bila id profil sah (1..jumlah profil) — shortcut basi
+     *  sesudah profil dihapus tidak boleh membuka slot hantu. */
+    public static boolean isValidProfileId(int profileId, int count) {
+        return profileId >= 1 && profileId <= Math.max(1, count);
     }
 
     /** Nama kelas panel Diskusi untuk panel (0..4) -> slot 1..5. */

@@ -22,6 +22,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.ImageView;
@@ -390,6 +391,8 @@ public class MainActivity extends Activity {
     private Bitmap bgBitmap;
 
     private LinearLayout listContainer;
+    private String searchQuery = ""; // v3.19: filter cari profil
+    private Button lockBtnRef; // v3.19: label kunci disegarkan
     private LinearLayout summaryContainer;
     private TextView titleSub;
     // v1.9: seksi STATISTIK di bawah daftar profil — wadah + teks total
@@ -527,8 +530,9 @@ public class MainActivity extends Activity {
         // penanda aktif basi (mis. proses mati saat browser terbuka).
         // BrowserActivity yang masih hidup menulis ulang penandanya
         // sendiri di onCreate.
-        settingsPrefs(this)
-                .edit().remove(KEY_ACTIVE_PROFILE).apply();
+        // v3.19: penanda aktif TIDAK dihapus di sini — Browser :spaceN
+        // bisa masih hidup saat Main dibuat ulang (audit). Browser
+        // hanya menghapus penandanya sendiri saat ditutup.
 
         // v1.7: FrameLayout — background gambar di DASAR, scrim di atasnya,
         // ScrollView (konten) paling atas. Urutan addView menentukan
@@ -742,6 +746,7 @@ public class MainActivity extends Activity {
         quickRow.addView(diskusiBtn);
 
         final Button lockBtn = new Button(this);
+        lockBtnRef = lockBtn;
         lockBtn.setText(LockStore.isEnabled(this) ? "KUNCI: AKTIF" : "KUNCI");
         lockBtn.setTextSize(12);
         lockBtn.setBackground(outlineBtnBg(
@@ -769,6 +774,31 @@ public class MainActivity extends Activity {
         summaryContainer.setOrientation(LinearLayout.VERTICAL);
         root.addView(summaryContainer);
 
+        // v3.19: cari profil (nama) — berguna saat akun sudah banyak.
+        EditText searchBox = new EditText(this);
+        searchBox.setHint("Cari profil…");
+        searchBox.setTextSize(14);
+        searchBox.setTextColor(TEXT);
+        searchBox.setHintTextColor(MUTED);
+        searchBox.setSingleLine(true);
+        searchBox.setBackground(outlineBtnBg(BORDER));
+        searchBox.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
+        searchLp.setMargins(0, 0, 0, dp(12));
+        searchBox.setLayoutParams(searchLp);
+        searchBox.setContentDescription("Cari profil");
+        searchBox.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence c, int a, int b, int d) {}
+            @Override public void onTextChanged(CharSequence c, int a, int b, int d) {
+                searchQuery = c == null ? "" : c.toString().trim()
+                        .toLowerCase(Locale.US);
+                buildProfileCards();
+            }
+            @Override public void afterTextChanged(android.text.Editable e) {}
+        });
+        root.addView(searchBox);
+
         listContainer = new LinearLayout(this);
         listContainer.setOrientation(LinearLayout.VERTICAL);
         root.addView(listContainer);
@@ -786,7 +816,7 @@ public class MainActivity extends Activity {
         GradientDrawable addBg = new GradientDrawable();
         addBg.setColor(CARD);
         addBg.setStroke(dp(2), GREEN);
-        addBg.setCornerRadius(0);
+        addBg.setCornerRadius(dp(12));
         addBtn.setBackground(addBg);
         addBtn.setMinHeight(0);
         addBtn.setMinimumHeight(0);
@@ -796,9 +826,16 @@ public class MainActivity extends Activity {
         addBtn.setLayoutParams(addLp);
         addBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
+                if (getProfileCount() >= 50) {
+                    Toast.makeText(MainActivity.this,
+                            "Batas 50 profil tercapai.",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
                 int n = getProfileCount() + 1;
                 settingsPrefs(MainActivity.this)
                         .edit().putInt(KEY_PROFILE_COUNT, n).apply();
+                markMigrated(n); // v3.19: profil baru jangan kena migrasi lama
                 Toast.makeText(MainActivity.this,
                         "Akun Muse " + n + " ditambah", Toast.LENGTH_SHORT).show();
                 buildProfileCards();
@@ -877,7 +914,7 @@ public class MainActivity extends Activity {
         disclaimer.setText("Bukan aplikasi resmi Meta/Muse. Login manual, " +
                 "tanpa password tersimpan. Sesi hanya tersimpan lokal di HP ini. " +
                 "Jangan bagikan APK ini beserta datanya ke orang lain.");
-        disclaimer.setTextSize(11);
+        disclaimer.setTextSize(12);
         disclaimer.setTextColor(MUTED);
         root.addView(disclaimer);
 
@@ -2238,8 +2275,9 @@ public class MainActivity extends Activity {
         links.addView(footerLink("Privasi",
                 "Muse Multi menyimpan semua data (profil, cookie, "
                 + "pengaturan) hanya di HP kamu. Tidak ada kata sandi "
-                + "yang disimpan, tidak ada data yang dikirim ke server "
-                + "mana pun."));
+                + "yang disimpan. Aplikasi hanya berkomunikasi dengan "
+                + "muse.ai, VPNGate (saat VPN dipakai), dan proxy "
+                + "pilihanmu sendiri."));
         links.addView(footerDot());
         links.addView(footerLink("Ketentuan",
                 "Muse Multi adalah aplikasi pribadi untuk memakai akun "
@@ -2258,9 +2296,9 @@ public class MainActivity extends Activity {
         TextView tv = new TextView(this);
         tv.setText(title);
         tv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        tv.setTextSize(11);
+        tv.setTextSize(12);
         tv.setTextColor(GREEN);
-        tv.setPadding(dp(8), dp(4), dp(8), dp(4));
+        tv.setPadding(dp(12), dp(14), dp(12), dp(14)); // target sentuh 48dp
         tv.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 showInfoDialog(title, message);
@@ -2310,11 +2348,36 @@ public class MainActivity extends Activity {
         updateSummary();
         buildStatsSection();
         if (titleSub != null) {
-            titleSub.setText(getProfileCount() + " PROFIL  \u2022  MUSE.AI");
+            int loginN = 0;
+            for (int i = 1; i <= getProfileCount(); i++) {
+                if (isProfileLoggedIn(i)) loginN++;
+            }
+            titleSub.setText(getProfileCount() + " PROFIL  \u2022  "
+                    + loginN + " LOGIN  \u2022  MUSE.AI");
+        }
+        if (lockBtnRef != null) {
+            boolean on = LockStore.isEnabled(this);
+            lockBtnRef.setText(on ? "KUNCI: AKTIF" : "KUNCI");
         }
         listContainer.removeAllViews();
+        int shown = 0;
         for (int i = 1; i <= getProfileCount(); i++) {
+            if (!searchQuery.isEmpty()
+                    && !getProfileName(i).toLowerCase(Locale.US)
+                            .contains(searchQuery)) {
+                continue;
+            }
             listContainer.addView(buildCard(i));
+            shown++;
+        }
+        if (shown == 0) {
+            TextView empty = new TextView(this);
+            empty.setText("Tidak ada profil yang cocok dengan pencarian.");
+            empty.setTextSize(13);
+            empty.setTextColor(MUTED);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(16), dp(24), dp(16), dp(24));
+            listContainer.addView(empty);
         }
         // v3.7: segarkan shortcut dinamis tiap daftar profil berubah
         // (tekan lama ikon aplikasi → buka profil langsung).
@@ -2498,7 +2561,7 @@ public class MainActivity extends Activity {
         syncNote.setText("Token diperbarui: "
                 + ProfileStats.formatSyncTime(latestSync)
                 + "  •  Sync latar ~15 mnt (batas Android)");
-        syncNote.setTextSize(10);
+        syncNote.setTextSize(11);
         syncNote.setTextColor(MUTED);
         syncNote.setGravity(Gravity.CENTER_HORIZONTAL);
         syncNote.setSingleLine(true);
@@ -2560,7 +2623,7 @@ public class MainActivity extends Activity {
         TextView l = new TextView(this);
         l.setText(label);
         l.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        l.setTextSize(10);
+        l.setTextSize(11);
         l.setTextColor(MUTED);
         l.setLetterSpacing(0.12f);
         l.setGravity(Gravity.CENTER);
@@ -2572,7 +2635,7 @@ public class MainActivity extends Activity {
             TextView s = new TextView(this);
             s.setText(sub);
             s.setTypeface(Typeface.MONOSPACE);
-            s.setTextSize(9);
+            s.setTextSize(11);
             s.setTextColor(MUTED);
             s.setGravity(Gravity.CENTER);
             s.setPadding(0, dp(1), 0, 0);
@@ -2615,7 +2678,7 @@ public class MainActivity extends Activity {
         TextView l = new TextView(this);
         l.setText(label);
         l.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        l.setTextSize(10);
+        l.setTextSize(11);
         l.setTextColor(MUTED);
         l.setLetterSpacing(0.12f);
         l.setGravity(Gravity.CENTER);
@@ -2627,7 +2690,7 @@ public class MainActivity extends Activity {
             TextView s = new TextView(this);
             s.setText(sub);
             s.setTypeface(Typeface.MONOSPACE);
-            s.setTextSize(9);
+            s.setTextSize(11);
             s.setTextColor(MUTED);
             s.setGravity(Gravity.CENTER);
             s.setPadding(0, dp(1), 0, 0);
@@ -2711,7 +2774,7 @@ public class MainActivity extends Activity {
                 ? "Terakhir diperbarui "
                         + ProfileStats.formatSyncTime(syncTime)
                 : "Terakhir diperbarui: belum disinkronkan");
-        syncTv.setTextSize(10);
+        syncTv.setTextSize(11);
         syncTv.setTextColor(MUTED);
         syncTv.setSingleLine(true);
         syncTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -2797,7 +2860,7 @@ public class MainActivity extends Activity {
             resetTv.setText(ProfileStats.resetLineText(pr.getString(
                     KEY_TOKEN_RESET, "")));
             resetTv.setTypeface(Typeface.MONOSPACE);
-            resetTv.setTextSize(9);
+            resetTv.setTextSize(11);
             resetTv.setTextColor(MUTED);
             resetTv.setSingleLine(true);
             resetTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -2860,7 +2923,10 @@ public class MainActivity extends Activity {
         int n = getProfileCount();
         int[] pcts = new int[n];
         for (int i = 1; i <= n; i++) {
-            pcts[i - 1] = prefs(i).getInt(KEY_TOKEN_PCT, -1);
+            // v3.19: total hanya akun yang login (dulu akun logout
+            // ikut terhitung, labelnya menyesatkan).
+            pcts[i - 1] = isProfileLoggedIn(i)
+                    ? prefs(i).getInt(KEY_TOKEN_PCT, -1) : -1;
         }
         int avg = ProfileStats.avgUsedPct(pcts);
         if (avg < 0) {
@@ -2878,8 +2944,9 @@ public class MainActivity extends Activity {
         int[] pcts = new int[n];
         for (int i = 1; i <= n; i++) {
             StateStore p = prefs(i);
-            counts[i - 1] = p.getLong(KEY_TOKEN_X_COUNT, -1);
-            pcts[i - 1] = p.getInt(KEY_TOKEN_X_PCT, -1);
+            boolean li = isProfileLoggedIn(i);
+            counts[i - 1] = li ? p.getLong(KEY_TOKEN_X_COUNT, -1) : -1;
+            pcts[i - 1] = li ? p.getInt(KEY_TOKEN_X_PCT, -1) : -1;
         }
         return tokenTotalCell(R.drawable.ic_token_plus, "TOTAL TOKEN TAMBAHAN",
                 counts, pcts, "token tambahan");
@@ -3049,7 +3116,7 @@ public class MainActivity extends Activity {
         TextView l = new TextView(this);
         l.setText(label);
         l.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        l.setTextSize(10);
+        l.setTextSize(11);
         l.setTextColor(MUTED);
         l.setLetterSpacing(0.12f);
         l.setGravity(Gravity.CENTER);
@@ -3135,7 +3202,19 @@ public class MainActivity extends Activity {
     public static int getProfileCount(Context ctx) {
         int n = settingsPrefs(ctx)
                 .getInt(KEY_PROFILE_COUNT, 5);
-        return Math.max(1, n);
+        return Math.min(50, Math.max(1, n));
+    }
+
+    /** v3.19 (bug audit): profil yang baru ditambah/dipulihkan belum
+     *  punya flag migrasi v1.3–v1.5; migrasi per-profil yang jalan
+     *  tiap onCreate bisa menghapus login profil baru itu. Tandai
+     *  sudah termigrasi sejak dibuat. */
+    private void markMigrated(int profileId) {
+        prefs(profileId).edit()
+                .putBoolean(KEY_MIGRATED_V13, true)
+                .putBoolean(KEY_MIGRATED_V14, true)
+                .putBoolean(KEY_MIGRATED_V15, true)
+                .apply();
     }
 
     private int getProfileCount() {
@@ -3211,7 +3290,7 @@ public class MainActivity extends Activity {
             // SCRIM hitam 33% (dulu 60%) supaya gambar anime JELAS
             // kelihatan di sela-sela dan di balik kartu, teks tetap
             // terbaca (TEXT near-white di atas kartu gelap).
-            CARD = 0xCC121E19; CARD2 = 0xCC0F1A15;
+            CARD = 0xE6121E19; CARD2 = 0xE60F1A15;
             SCRIM = 0x54000000;
             BORDER = 0xFF2A4A3A; GREEN = 0xFF4ADE80; GREEN_DARK = 0xFF16A34A;
             GREEN_DEEP = 0xFF0F2A1E; TEXT = 0xFFEAFFF3; MUTED = 0xFFA9C6B4;
@@ -3223,7 +3302,7 @@ public class MainActivity extends Activity {
             // v2.2: kartu putih 80% (dulu 90%) + SCRIM putih 28% (dulu
             // 60%) — gambar anime kelihatan, teks gelap tetap terbaca
             // jelas di tema SIANG.
-            CARD = 0xCCFFFFFF; CARD2 = 0xCCE8EFEA;
+            CARD = 0xE6FFFFFF; CARD2 = 0xE6E8EFEA;
             SCRIM = 0x47FFFFFF;
             BORDER = 0xFFC8D8CE; GREEN = 0xFF16A34A; GREEN_DARK = 0xFF15803D;
             GREEN_DEEP = 0xFFDCFCE7; TEXT = 0xFF0F1F16; MUTED = 0xFF4B6355;
@@ -3356,8 +3435,8 @@ public class MainActivity extends Activity {
     private GradientDrawable cardBg() {
         GradientDrawable d = new GradientDrawable();
         d.setColor(CARD);
-        d.setStroke(dp(2), BORDER);
-        d.setCornerRadius(0);
+        d.setStroke(dp(1), BORDER);
+        d.setCornerRadius(dp(16)); // v3.19 desain modern
         return d;
     }
 
@@ -3365,7 +3444,7 @@ public class MainActivity extends Activity {
         GradientDrawable d = new GradientDrawable();
         d.setColor(GREEN_DEEP);
         d.setStroke(dp(2), GREEN);
-        d.setCornerRadius(0);
+        d.setCornerRadius(dp(16));
         return d;
     }
 
@@ -3444,16 +3523,16 @@ public class MainActivity extends Activity {
     private GradientDrawable primaryBtnBg() {
         GradientDrawable d = new GradientDrawable();
         d.setColor(GREEN);
-        d.setStroke(dp(2), GREEN_DARK);
-        d.setCornerRadius(0);
+        d.setStroke(dp(1), GREEN_DARK);
+        d.setCornerRadius(dp(12));
         return d;
     }
 
     private GradientDrawable outlineBtnBg(int borderColor) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(CARD);
-        d.setStroke(dp(2), borderColor);
-        d.setCornerRadius(0);
+        d.setStroke(dp(1), borderColor);
+        d.setCornerRadius(dp(12));
         return d;
     }
 
@@ -3562,9 +3641,9 @@ public class MainActivity extends Activity {
         editBtn.setImageResource(R.drawable.ic_edit);
         editBtn.setColorFilter(MUTED);
         editBtn.setBackgroundColor(0x00000000);
-        editBtn.setPadding(dp(6), dp(6), dp(6), dp(6));
+        editBtn.setPadding(dp(14), dp(14), dp(14), dp(14));
         editBtn.setContentDescription("Ubah nama profil");
-        LinearLayout.LayoutParams editLp = new LinearLayout.LayoutParams(dp(28), dp(28));
+        LinearLayout.LayoutParams editLp = new LinearLayout.LayoutParams(dp(48), dp(48));
         editLp.setMargins(dp(4), 0, 0, 0);
         editBtn.setLayoutParams(editLp);
         View.OnClickListener renameClick = new View.OnClickListener() {
@@ -3596,7 +3675,7 @@ public class MainActivity extends Activity {
         TextView avatarHint = new TextView(this);
         avatarHint.setText("Ketuk avatar untuk ganti foto");
         avatarHint.setTypeface(Typeface.MONOSPACE);
-        avatarHint.setTextSize(10);
+        avatarHint.setTextSize(11);
         avatarHint.setTextColor(MUTED);
         avatarHint.setSingleLine(true);
         avatarHint.setEllipsize(TextUtils.TruncateAt.END);
@@ -3658,7 +3737,7 @@ public class MainActivity extends Activity {
             isoView.setTextColor(AMBER);
         }
         isoView.setTypeface(Typeface.MONOSPACE);
-        isoView.setTextSize(10);
+        isoView.setTextSize(11);
         isoView.setPadding(0, 0, 0, dp(12));
         card.addView(isoView);
 
@@ -3729,7 +3808,8 @@ public class MainActivity extends Activity {
                 Class<?> browserCls;
                 try {
                     browserCls = Class.forName(
-                            Isolation.browserActivityClassName(profileId));
+                            Isolation.browserActivityClassName(profileId,
+                                    MuseMultiApp.isIsolationSupported()));
                 } catch (ClassNotFoundException e) {
                     browserCls = BrowserActivity.class;
                 }
@@ -3809,6 +3889,15 @@ public class MainActivity extends Activity {
                                         .remove(KEY_AUTH_INVALID_STREAK)
                                         .remove(KEY_AUTH_INVALID_FIRST)
                                         .remove(KEY_SESSION_EXPIRED)
+                                        .remove(KEY_TOKEN_COUNT)
+                                        .remove(KEY_TOKEN_PCT)
+                                        .remove(KEY_TOKEN_TIME)
+                                        .remove(KEY_TOKEN_RESET)
+                                        .remove(KEY_TOKEN_X_COUNT)
+                                        .remove(KEY_TOKEN_X_PCT)
+                                        .remove(KEY_TOKEN_X_TIME)
+                                        .remove(KEY_TOKEN_X_RESET)
+                                        .remove(KEY_TOKEN_SYNC_TIME)
                                         .apply();
                                 // v1.8: hapus juga file avatar — tampilan
                                 // kembali ke logo "M" (bukan foto akun lama).
@@ -3828,7 +3917,7 @@ public class MainActivity extends Activity {
                                     Intent wipe = new Intent(ACTION_WIPE_PROFILE);
                                     wipe.setPackage(getPackageName());
                                     wipe.putExtra(EXTRA_WIPE_PROFILE_ID, profileId);
-                                    sendBroadcast(wipe);
+                                    sendBroadcast(wipe, "com.wily.musemulti.permission.INTERNAL");
                                 } else {
                                     // Legacy (proses utama): bersihkan juga
                                     // cookie WebView yang masih hidup.
@@ -3989,7 +4078,7 @@ public class MainActivity extends Activity {
                             Intent wipe = new Intent(ACTION_WIPE_PROFILE);
                             wipe.setPackage(getPackageName());
                             wipe.putExtra(EXTRA_WIPE_PROFILE_ID, deletedId);
-                            sendBroadcast(wipe);
+                            sendBroadcast(wipe, "com.wily.musemulti.permission.INTERNAL");
                             // Slot terakhir jadi yatim sesudah geser —
                             // hapus folder data WebView-nya (best-effort,
                             // sesudah jeda supaya proses sempat mati).
@@ -4062,6 +4151,9 @@ public class MainActivity extends Activity {
         new android.os.Handler().postDelayed(new Runnable() {
             @Override
             public void run() {
+                // v3.19: slot dipakai lagi (tambah/buka cepat) ->
+                // jangan hapus folder WebView yang sedang aktif.
+                if (slot <= getProfileCount()) return;
                 deleteRecursively(dir);
             }
         }, 3000);
@@ -4298,6 +4390,7 @@ public class MainActivity extends Activity {
                         int n;
                         while ((n = in.read(buf)) > 0) {
                             bos.write(buf, 0, n);
+                            if (bos.size() > 1024 * 1024) break; // v3.19 cap 1MB
                         }
                         in.close();
                         text = bos.toString("UTF-8");
@@ -4334,9 +4427,11 @@ public class MainActivity extends Activity {
                 }
             }
             if (exists) continue;
+            if (getProfileCount() >= 50) break;
             int n = getProfileCount() + 1;
             settingsPrefs(this)
                     .edit().putInt(KEY_PROFILE_COUNT, n).apply();
+            markMigrated(n);
             if (en.name != null && !en.name.trim().isEmpty()
                     && !en.name.equals("Akun Muse " + n)) {
                 prefs(n).edit().putString(KEY_PROFILE_NAME,

@@ -102,7 +102,9 @@ public class OpenLinkActivity extends Activity {
     /** Hanya host muse.ai (dan subdomain-nya) yang dimuat — tautan
      *  ke situs lain bukan urusan aplikasi ini. */
     public static boolean isMuseAiUrl(String url) {
-        if (!isWebUrl(url)) return false;
+        // v3.19: HTTPS saja — http://muse.ai membuka risiko
+        // downgrade/MITM sebelum redirect.
+        if (url == null || !url.trim().startsWith("https://")) return false;
         try {
             String host = Uri.parse(url).getHost();
             if (host == null) return false;
@@ -218,7 +220,8 @@ public class OpenLinkActivity extends Activity {
         Class<?> cls;
         try {
             cls = Class.forName(
-                    Isolation.browserActivityClassName(profileId));
+                    Isolation.browserActivityClassName(profileId,
+                        MuseMultiApp.isIsolationSupported()));
         } catch (ClassNotFoundException e) {
             cls = BrowserActivity.class;
         }

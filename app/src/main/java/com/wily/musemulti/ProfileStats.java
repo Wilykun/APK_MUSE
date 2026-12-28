@@ -113,8 +113,15 @@ public final class ProfileStats {
     // sesi tetap milik pengguna, tanpa otomasi/scraping/proxy/VPN.
     // Null/kosong/bukan UA WebView -> dikembalikan apa adanya.
     // Murni Java — dites TestV33.
+    /** UA Chrome mobile eksplisit untuk request HTTP non-WebView
+     *  (v3.19: chromeUserAgent(null) mengembalikan null sehingga
+     *  REST token/auth-check jalan tanpa UA Chrome yang dimaksud). */
+    public static final String DEFAULT_CHROME_UA =
+            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
+            + "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
+
     public static String chromeUserAgent(String defaultUa) {
-        if (defaultUa == null) return null;
+        if (defaultUa == null) return DEFAULT_CHROME_UA;
         String ua = defaultUa.trim();
         if (ua.isEmpty()) return defaultUa;
         // "; wv" di dalam kurung, mis. "(Linux; Android 13; Pixel 7; wv)"
@@ -215,7 +222,12 @@ public final class ProfileStats {
         else if (n >= 1000000L) { v = n / 1000000.0; suffix = "M"; }
         else if (n >= 1000L) { v = n / 1000.0; suffix = "K"; }
         else return String.valueOf(n);
-        if (v >= 100) return String.valueOf(Math.round(v)) + suffix;
+        // v3.19: 999999 -> v=999.999K membulat jadi "1000K"; naikkan
+        // satuan bila hasil bulat mencapai 1000 (999999 -> "1M").
+        if (Math.round(v) >= 1000 && !"B".equals(suffix)) {
+            return formatCompact(Math.round(v / 1000.0)
+                    * ("K".equals(suffix) ? 1000000L : 1000000000L));
+        }
         if (v >= 10) return String.valueOf(Math.round(v)) + suffix;
         String s = String.format(Locale.US, "%.1f", v);
         if (s.endsWith(".0")) s = s.substring(0, s.length() - 2);

@@ -60,7 +60,8 @@ public class MuseFileProvider extends ContentProvider {
         String safeSuffix = suffix == null ? "" : suffix;
         for (int i = 0; i < 10; i++) {
             String name = prefix + "-" + System.currentTimeMillis()
-                    + "-" + (int) (Math.random() * 10000) + safeSuffix;
+                    + "-" + java.util.UUID.randomUUID().toString()
+                            .substring(0, 8) + safeSuffix;
             name = FileChooserHelper.sanitizeFileName(name);
             File f = new File(dir, name);
             if (!f.exists()) return f;
@@ -134,8 +135,10 @@ public class MuseFileProvider extends ContentProvider {
 
     @Override
     public String getType(Uri uri) {
-        String name = uri == null ? null : uri.getLastPathSegment();
-        return FileChooserHelper.mimeForName(name);
+        if (uri == null || !AUTHORITY.equals(uri.getAuthority())) {
+            return null;
+        }
+        return FileChooserHelper.mimeForName(uri.getLastPathSegment());
     }
 
     @Override
@@ -144,8 +147,18 @@ public class MuseFileProvider extends ContentProvider {
         File f = fileForUri(uri);
         int m;
         if (mode != null && mode.indexOf('w') >= 0) {
-            // Kamera menulis hasil foto/video ke Uri ini.
-            m = ParcelFileDescriptor.MODE_READ_WRITE;
+            // v3.19: hormati truncate ("wt"/"rwt") — tanpa itu file
+            // lama yang lebih panjang meninggalkan byte sisa yang
+            // merusak media. "wa" = append.
+            if (mode.indexOf('t') >= 0) {
+                m = ParcelFileDescriptor.MODE_READ_WRITE
+                        | ParcelFileDescriptor.MODE_TRUNCATE;
+            } else if (mode.indexOf('a') >= 0) {
+                m = ParcelFileDescriptor.MODE_READ_WRITE
+                        | ParcelFileDescriptor.MODE_APPEND;
+            } else {
+                m = ParcelFileDescriptor.MODE_READ_WRITE;
+            }
             // File harus ada dulu supaya kamera bisa menulis (sebagian
             // aplikasi kamera gagal bila target belum ada).
             try {

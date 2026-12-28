@@ -72,7 +72,8 @@ public final class ProfileShortcuts {
         Class<?> cls;
         try {
             cls = Class.forName(
-                    Isolation.browserActivityClassName(profileId));
+                    Isolation.browserActivityClassName(profileId,
+                    MuseMultiApp.isIsolationSupported()));
         } catch (ClassNotFoundException e) {
             cls = BrowserActivity.class;
         }

@@ -882,8 +882,11 @@ public class BrowserActivity extends Activity {
             if (!isDarkTheme()) return;
             String url = webView.getUrl();
             if (url == null || !(url.startsWith("http://")
-                    || url.startsWith("https://"))) return;
-            if (pageLoadFailed) return;
+                    || url.startsWith("https://")) || pageLoadFailed) {
+                // v3.19: jangan mati permanen saat URL sesaat kosong.
+                darkGuardHandler.postDelayed(this, 1000);
+                return;
+            }
             webView.evaluateJavascript(DARK_STATE_JS, new ValueCallback<String>() {
                 @Override public void onReceiveValue(String value) {
                     if (webView == null || isFinishing() || isDestroyed()) return;
@@ -1107,8 +1110,16 @@ public class BrowserActivity extends Activity {
         createdGeneration = MainActivity.settingsPrefs(this)
                 .getInt(MainActivity.KEY_PROFILE_GEN, 0);
         profileId = getIntent().getIntExtra("profileId", 1);
-        profileName = getIntent().getStringExtra("profileName");
-        if (profileName == null) profileName = "Akun Muse " + profileId;
+        // v3.19: shortcut basi sesudah profil dihapus tidak boleh
+        // membuka slot hantu di luar daftar.
+        if (!Isolation.isValidProfileId(profileId,
+                MainActivity.getProfileCount(this))) {
+            Toast.makeText(this, "Profil ini sudah tidak ada.",
+                    Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
+        profileName = MainActivity.getProfileName(this, profileId);
         // v2.3: profil ini sedang dibuka di browser — tandai aktif
         // (kartu MainActivity menampilkan "(aktif)" realtime).
         setActiveProfileMarker(profileId);
@@ -1244,7 +1255,7 @@ public class BrowserActivity extends Activity {
         themeBtnBgDrawable = themeBtnBg; // v2.0: ganti tema di tempat.
         themeBtn.setBackground(themeBtnBg);
         themeBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
-        LinearLayout.LayoutParams themeBtnLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+        LinearLayout.LayoutParams themeBtnLp = new LinearLayout.LayoutParams(dp(48), dp(48));
         themeBtnLp.setMargins(dp(8), 0, 0, 0);
         themeBtn.setLayoutParams(themeBtnLp);
         themeBtn.setContentDescription("Tema: " + themeMode());
@@ -1534,14 +1545,21 @@ public class BrowserActivity extends Activity {
             });
             return;
         }
-        // Impor sekali: snapshot v3.6 masuk ke CookieManager proses
-        // ini (folder app_webview_spaceN). Sesudah ini cookie TIDAK
-        // LAGI ditukar antar profil.
-        restoreCookies(profileId, new Runnable() {
+        // Impor sekali: bersihkan cookie + storage lama slot ini
+        // dulu (v3.19: dulu restore langsung -> cookie lama nama
+        // lain ter-merge), lalu snapshot masuk.
+        clearCookiesOnly(new Runnable() {
             @Override public void run() {
-                p.edit().putBoolean(MainActivity.KEY_V37_MIGRATED, true)
-                        .apply();
-                applyProxyThenLoadOrRestore(savedState);
+                try {
+                    android.webkit.WebStorage.getInstance().deleteAllData();
+                } catch (Exception ignored) {}
+                        restoreCookies(profileId, new Runnable() {
+                    @Override public void run() {
+                        p.edit().putBoolean(MainActivity.KEY_V37_MIGRATED, true)
+                                .apply();
+                        applyProxyThenLoadOrRestore(savedState);
+                    }
+                });
             }
         });
     }
@@ -1587,7 +1605,8 @@ public class BrowserActivity extends Activity {
         android.content.IntentFilter filter =
                 new android.content.IntentFilter(
                         MainActivity.ACTION_WIPE_PROFILE);
-        registerReceiver(receiver, filter);
+        registerReceiver(receiver, filter,
+                "com.wily.musemulti.permission.INTERNAL", null);
     }
 
     // ---------- Tema MALAM/SIANG/SYSTEM (v1.5) ----------
@@ -2018,7 +2037,7 @@ public class BrowserActivity extends Activity {
         // setMediaPlaybackRequiresUserGesture(false): audio panggilan
         // boleh jalan tanpa ketukan dulu. setRenderPriority(HIGH):
         // render diutamakan (deprecated tapi masih ada di API 34).
-        s.setAllowFileAccess(true);
+        s.setAllowFileAccess(false); // v3.19: file:// tidak dipakai
         s.setAllowContentAccess(true);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
         s.setMediaPlaybackRequiresUserGesture(false);
@@ -2054,8 +2073,51 @@ public class BrowserActivity extends Activity {
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                // Semua navigasi (termasuk login Google) tetap di dalam WebView.
-                return false;
+                // v3.19: muse.ai + halaman login (Google/Meta/Apple)
+                // tetap di WebView; tautan eksternal lain dibuka di
+                // browser sistem supaya sesi/izin panel tidak dipakai
+                // situs sembarangan dan last_url tidak tercemar.
+                if (url == null) return false;
+                String host = "";
+                try {
+                    host = android.net.Uri.parse(url).getHost();
+                } catch (Exception ignored) {}
+                if (host == null) host = "";
+                host = host.toLowerCase(java.util.Locale.US);
+                boolean trusted = host.equals("muse.ai")
+                        || host.endsWith(".muse.ai")
+                        || host.endsWith(".google.com")
+                        || host.equals("google.com")
+                        || host.endsWith(".facebook.com")
+                        || host.endsWith(".meta.com")
+                        || host.endsWith(".apple.com")
+                        || host.endsWith(".microsoftonline.com");
+                if (trusted || !(url.startsWith("http://")
+                        || url.startsWith("https://"))) {
+                    return false;
+                }
+                try {
+                    Intent ext = new Intent(Intent.ACTION_VIEW,
+                            android.net.Uri.parse(url));
+                    startActivity(ext);
+                    return true;
+                } catch (Exception ignored) {
+                    return false;
+                }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view,
+                    android.webkit.RenderProcessGoneDetail detail) {
+                // v3.19: renderer mati tidak boleh membunuh aplikasi;
+                // buat ulang activity (login aman di cookie).
+                try {
+                    Toast.makeText(BrowserActivity.this,
+                            "Panel crash — dimuat ulang. Login aman.",
+                            Toast.LENGTH_LONG).show();
+                } catch (Exception ignored) {}
+                recreate();
+                return true;
             }
 
             /** v3.4: auth proxy HTTP. Bila profil ini memakai node HTTP
@@ -2122,6 +2184,7 @@ public class BrowserActivity extends Activity {
                 if (pageLoadFailed) return;
                 if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
                     loadRetryCount = 0; // load sukses — reset hitungan retry.
+                    boolean museUrl = OpenLinkActivity.isMuseAiUrl(url);
                     // v2.9: halaman selesai dimuat BELUM berarti konten
                     // terlihat (SPA masih me-render) — overlay TIDAK
                     // langsung turun; polling RENDER_CHECK_JS yang
@@ -2130,10 +2193,12 @@ public class BrowserActivity extends Activity {
                     // hideLoadingOverlay() langsung di sini — itulah yang
                     // membiarkan layar hitam setengah panel terlihat.
                     startRenderPoll();
-                    prefs(profileId).edit()
-                            .putString(MainActivity.KEY_LAST_URL, url)
-                            .putLong(MainActivity.KEY_LAST_OPENED, System.currentTimeMillis())
-                            .apply();
+                    if (museUrl) {
+                        prefs(profileId).edit()
+                                .putString(MainActivity.KEY_LAST_URL, url)
+                                .putLong(MainActivity.KEY_LAST_OPENED, System.currentTimeMillis())
+                                .apply();
+                    }
                     saveCookies(profileId);
                     // v2.3: SPA muse.ai bisa menabrak error boundary
                     // "Kesalahan Aplikasi" sesudah load (bukti HP Wily) —
@@ -2274,6 +2339,17 @@ public class BrowserActivity extends Activity {
             public void onPermissionRequest(
                     final android.webkit.PermissionRequest request) {
                 if (request == null) return;
+                // v3.19: mic/kamera HANYA untuk origin muse.ai.
+                try {
+                    String origin = String.valueOf(request.getOrigin());
+                    if (!OpenLinkActivity.isMuseAiUrl(origin)) {
+                        request.deny();
+                        return;
+                    }
+                } catch (Exception ignored) {
+                    try { request.deny(); } catch (Exception ignored2) {}
+                    return;
+                }
                 String[] resources = request.getResources();
                 if (resources == null || resources.length == 0) {
                     try {
@@ -4130,7 +4206,8 @@ public class BrowserActivity extends Activity {
             Class<?> targetCls;
             try {
                 targetCls = Class.forName(
-                        Isolation.browserActivityClassName(targetId));
+                        Isolation.browserActivityClassName(targetId,
+                                    MuseMultiApp.isIsolationSupported()));
             } catch (ClassNotFoundException e) {
                 targetCls = BrowserActivity.class;
             }
@@ -4200,8 +4277,13 @@ public class BrowserActivity extends Activity {
     }
 
     private void clearActiveProfileMarker() {
-        MainActivity.settingsPrefs(this)
-                .edit().remove(MainActivity.KEY_ACTIVE_PROFILE).apply();
+        // v3.19: hanya pemilik penanda yang boleh menghapusnya —
+        // Browser lama yang ditutup tidak menghapus penanda Browser
+        // baru sesudah switch terisolasi.
+        StateStore sp = MainActivity.settingsPrefs(this);
+        if (sp.getInt(MainActivity.KEY_ACTIVE_PROFILE, -1) == profileId) {
+            sp.edit().remove(MainActivity.KEY_ACTIVE_PROFILE).apply();
+        }
     }
 
     private void showProfilePicker() {
@@ -4473,6 +4555,7 @@ public class BrowserActivity extends Activity {
     protected void onPause() {
         super.onPause();
         saveCookies(profileId);
+        try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
         // v3.3: catat keadaan izin mikrofon saat dijeda (untuk
         // reload-on-grant di onResume).
         micGrantedAtPause = hasRecordAudioPermission();
@@ -4537,6 +4620,7 @@ public class BrowserActivity extends Activity {
         // lagi cek periodik 3 dtk (bacaan selalu segar).
         checkPageLoginStatus(false);
         startLoginPeriodicCheck();
+        startTokenPeriodicScan(); // v3.19: dulu mati sesudah pause
     }
 
     @Override
@@ -4556,7 +4640,7 @@ public class BrowserActivity extends Activity {
         saveCookies(profileId);
         if (webView != null) {
             String url = webView.getUrl();
-            if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+            if (url != null && OpenLinkActivity.isMuseAiUrl(url)) {
                 prefs(profileId).edit()
                         .putString(MainActivity.KEY_LAST_URL, url)
                         .putLong(MainActivity.KEY_LAST_OPENED, System.currentTimeMillis())
@@ -4621,6 +4705,7 @@ public class BrowserActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
+        outState.putInt("profileId", profileId);
         if (webView != null) {
             try {
                 webView.saveState(outState);
