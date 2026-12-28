@@ -179,6 +179,85 @@ public final class ProfileStats {
         return out;
     }
 
+    /**
+     * v3.20: urai respons Server Action fetchSubscriptionAction
+     * (RSC text/x-component — jalur TERBUKTI untuk sesi web dari
+     * riset GitHub 28 Des 2026: peraja/muse-multi, ldjx7,
+     * seekstars306, CodexBar). Bentuk field camelCase:
+     * usage.percentUsed (integer %), usage.resetsAt (detik Unix),
+     * topupBalance/topupTotal (satuan INTERNAL, BUKAN jumlah
+     * token — tidak pernah dikonversi), topupRowValueLabel mis.
+     * "25% used (1.5B tokens left)".
+     * Kembalikan long[] {freePct, extraCount, extraPct,
+     * resetsAtSec}; extra hanya dari label teks server (jumlah +
+     * % apa adanya), bukan dari topupBalance. Tidak ketemu = -1.
+     */
+    public static long[] parseSubscriptionAction(String raw) {
+        long[] out = new long[]{-1, -1, -1, -1};
+        if (raw == null || raw.isEmpty()) return out;
+        long pct = parseJsonLong(raw, "percentUsed");
+        if (pct >= 0 && pct <= 100) out[0] = pct;
+        long resets = parseJsonLong(raw, "resetsAt");
+        if (resets > 1000000000L) out[3] = resets;
+        String label = parseJsonString(raw, "topupRowValueLabel");
+        if (label != null) {
+            java.util.regex.Matcher pm = java.util.regex.Pattern
+                    .compile("(\\d+(?:[.,]\\d+)?)\\s*%")
+                    .matcher(label);
+            if (pm.find()) {
+                try {
+                    double v = Double.parseDouble(
+                            pm.group(1).replace(',', '.'));
+                    if (v >= 0 && v <= 100) out[2] = Math.round(v);
+                } catch (NumberFormatException ignored) {}
+            }
+            java.util.regex.Matcher cm = java.util.regex.Pattern
+                    .compile("([\\d.,]+)\\s*([KMBkmb])?\\s*tokens?\\s+left",
+                            java.util.regex.Pattern.CASE_INSENSITIVE)
+                    .matcher(label);
+            if (cm.find()) {
+                try {
+                    double v = Double.parseDouble(
+                            cm.group(1).replace(",", ""));
+                    String suf = cm.group(2);
+                    if (suf != null) {
+                        char c = Character.toLowerCase(suf.charAt(0));
+                        if (c == 'k') v *= 1000;
+                        else if (c == 'm') v *= 1000000;
+                        else if (c == 'b') v *= 1000000000;
+                    }
+                    long n = Math.round(v);
+                    if (n >= 0 && n <= 1000000000000L) out[1] = n;
+                } catch (NumberFormatException ignored) {}
+            }
+        }
+        return out;
+    }
+
+    /** Cari string sesudah "key":"..." (escape sederhana). */
+    private static String parseJsonString(String s, String key) {
+        String pat = "\"" + key + "\"";
+        int i = s.indexOf(pat);
+        if (i < 0) return null;
+        int c = s.indexOf(':', i + pat.length());
+        if (c < 0) return null;
+        int q = s.indexOf('"', c + 1);
+        if (q < 0) return null;
+        StringBuilder sb = new StringBuilder();
+        for (int j = q + 1; j < s.length(); j++) {
+            char ch = s.charAt(j);
+            if (ch == '\\' && j + 1 < s.length()) {
+                sb.append(s.charAt(j + 1));
+                j++;
+            } else if (ch == '"') {
+                return sb.toString();
+            } else {
+                sb.append(ch);
+            }
+        }
+        return null;
+    }
+
     /** v3.2: cari angka bulat sesudah "key": di JSON mentah (tanpa
      *  org.json — kelas ini murni Java, dites standalone). -1 bila
      *  kunci tidak ada / nilainya bukan angka. */

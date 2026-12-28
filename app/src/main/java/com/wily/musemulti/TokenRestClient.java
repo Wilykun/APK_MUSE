@@ -88,13 +88,35 @@ public final class TokenRestClient {
         StateStore prefs = MainActivity.profilePrefs(ctx, profileId);
         String cookies = prefs.getString(MainActivity.KEY_COOKIES, "");
         if (cookies == null || cookies.trim().isEmpty()) return null;
-        for (String path : REST_PATHS) {
+        // v3.20: backoff kegagalan — REST yang terus ditolak tidak
+        // dicoba tiap siklus (baterai/kuota/spam ke server); jalur
+        // DOM panel tetap jalan. Path terakhir yang berhasil
+        // dicoba duluan (satu request, bukan lima).
+        long now = System.currentTimeMillis();
+        int streak = prefs.getInt(
+                MainActivity.KEY_TOKEN_REST_FAIL_STREAK, 0);
+        if (!TokenRealtime.shouldTryRest(now, prefs.getLong(
+                MainActivity.KEY_TOKEN_REST_FAIL_TIME, 0), streak)) {
+            return null;
+        }
+        String[] paths = TokenRealtime.orderedPaths(REST_PATHS,
+                prefs.getString(MainActivity.KEY_TOKEN_REST_PATH, ""));
+        for (String path : paths) {
             Result r = fetchPath(cookies, path);
             if (r != null) {
                 r.pathUsed = path;
+                prefs.edit()
+                        .putString(MainActivity.KEY_TOKEN_REST_PATH, path)
+                        .remove(MainActivity.KEY_TOKEN_REST_FAIL_TIME)
+                        .remove(MainActivity.KEY_TOKEN_REST_FAIL_STREAK)
+                        .apply();
                 return r;
             }
         }
+        prefs.edit()
+                .putLong(MainActivity.KEY_TOKEN_REST_FAIL_TIME, now)
+                .putInt(MainActivity.KEY_TOKEN_REST_FAIL_STREAK, streak + 1)
+                .apply();
         return null;
     }
 
@@ -104,8 +126,8 @@ public final class TokenRestClient {
         try {
             URL url = new URL("https://muse.ai" + path);
             c = (HttpURLConnection) url.openConnection();
-            c.setConnectTimeout(8000);
-            c.setReadTimeout(8000);
+            c.setConnectTimeout(5000);
+            c.setReadTimeout(5000);
             c.setRequestProperty("User-Agent",
                     ProfileStats.chromeUserAgent(null));
             c.setRequestProperty("Accept", "application/json");
@@ -272,6 +294,8 @@ public final class TokenRestClient {
             changed = true;
         }
         if (changed) {
+            TokenRealtime.recordDaily(prefs, ed, r.freePct,
+                    r.topupRemaining, now);
             ed.putLong(MainActivity.KEY_TOKEN_SYNC_TIME, now);
             ed.apply();
         }

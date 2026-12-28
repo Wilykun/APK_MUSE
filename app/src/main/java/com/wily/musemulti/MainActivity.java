@@ -270,6 +270,16 @@ public class MainActivity extends Activity {
     // menampilkan "Terakhir diperbarui HH:MM" dari nilai ini. 0 = belum
     // pernah. BUKAN angka token — hanya kapan terakhir diperbarui.
     public static final String KEY_TOKEN_SYNC_TIME = "token_sync_time";
+    // v3.20: token realtime — path REST terakhir yang berhasil
+    // (dicoba duluan, satu request), backoff kegagalan REST, dan
+    // baseline delta harian TERAMATI di HP ini (muse.ai tidak
+    // mengekspos token harian; lihat TokenRealtime).
+    public static final String KEY_TOKEN_REST_PATH = "token_rest_path";
+    public static final String KEY_TOKEN_REST_FAIL_TIME = "token_rest_fail_time";
+    public static final String KEY_TOKEN_REST_FAIL_STREAK = "token_rest_fail_streak";
+    public static final String KEY_TOKEN_DAY_DATE = "token_day_date";
+    public static final String KEY_TOKEN_DAY_FREE_BASE = "token_day_free_base";
+    public static final String KEY_TOKEN_DAY_X_BASE = "token_day_x_base";
     // v2.0: URL ikon situs muse.ai yang terakhir berhasil diunduh
     // (disimpan di PREF_SETTINGS, bukan per profil — satu situs, satu
     // ikon). File gambarnya files/muse_icon.png (lihat ProfileAvatar).
@@ -423,7 +433,7 @@ public class MainActivity extends Activity {
             new java.util.ArrayList<Integer>();
     private int refreshSeq = 0;
     private String refreshSavedCookies = "";
-    private static final long TOKEN_REFRESH_INTERVAL_MS = 60000;
+    private static final long TOKEN_REFRESH_INTERVAL_MS = TokenRealtime.HOME_INTERVAL_MS; // v3.20: 15 detik foreground
     private static final long TOKEN_REFRESH_TIMEOUT_MS = 15000;
     private static final long TOKEN_REFRESH_SCAN_DELAY_MS = 1500;
     private static final int TOKEN_REFRESH_MAX_SCANS = 2;
@@ -431,7 +441,7 @@ public class MainActivity extends Activity {
     // v3.2: data token dianggap BASI bila lebih tua dari 15 detik —
     // kembali dari chat langsung refresh sekali, jangan tunggu tick
     // 60 detik (lihat isAnyTokenDataStale).
-    private static final long TOKEN_DATA_STALE_MS = 15000;
+    private static final long TOKEN_DATA_STALE_MS = TokenRealtime.STALE_MS; // v3.20: 8 detik
     // v3.2: batas waktu SATU profil dalam satu siklus (semua kandidat
     // URL) — watchdog tidak boleh menyeret satu profil berlama-lama.
     private static final long REFRESH_PROFILE_MAX_MS = 45000;
@@ -446,12 +456,40 @@ public class MainActivity extends Activity {
     // v2.8: map timerViews/uptimeViews DIHAPUS bersama baris LOGIN/UPTIME
     // kartu — timer per-detik kini hanya untuk STATISTIK, bukan kartu.
     private final Handler timerHandler = new Handler();
+    private String lastTokenFingerprint = "";
     private final Runnable timerRunnable = new Runnable() {
         @Override public void run() {
             updateLoginTimers();
+            // v3.20: kartu token LIVE — proses panel (:spaceN) bisa
+            // menulis nilai token baru kapan saja (sesudah balasan
+            // chat); sidik jari dicek tiap detik, berubah = kartu +
+            // STATISTIK langsung ikut tanpa buka ulang halaman.
+            String fp = tokenFingerprint();
+            if (!fp.equals(lastTokenFingerprint)) {
+                boolean first = lastTokenFingerprint.isEmpty();
+                lastTokenFingerprint = fp;
+                if (!first && refreshForeground) {
+                    buildProfileCards();
+                    refreshStatsSection();
+                }
+            }
             timerHandler.postDelayed(this, 1000);
         }
     };
+
+    /** Sidik jari nilai token semua profil (untuk deteksi berubah
+     *  antar-proses). Hanya nilai tampil + stempel sinkron. */
+    private String tokenFingerprint() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 1; i <= getProfileCount(); i++) {
+            StateStore p = prefs(i);
+            sb.append(p.getInt(KEY_TOKEN_PCT, -1)).append(',')
+              .append(p.getLong(KEY_TOKEN_X_COUNT, -1)).append(',')
+              .append(p.getInt(KEY_TOKEN_X_PCT, -1)).append(',')
+              .append(p.getLong(KEY_TOKEN_SYNC_TIME, 0)).append(';');
+        }
+        return sb.toString();
+    }
 
     /**
      * v2.1: BUNGKUS base context supaya Activity MELAPORKAN uiMode night
@@ -1334,6 +1372,7 @@ public class MainActivity extends Activity {
     // per profil — endpoint itu origin-level, tidak tergantung halaman
     // yang dimuat; gagal -> fallback pindaian DOM di semua kandidat).
     private boolean refreshJsonTried = false;
+    private boolean refreshActionTried = false;
 
     /**
      * v3.0: AUTO-REFRESH TOKEN + RESET 60 DETIK di halaman awal
@@ -1560,6 +1599,7 @@ public class MainActivity extends Activity {
         refreshScanScheduled = false;
         refreshTabTried = false;
         refreshJsonTried = false;
+        refreshActionTried = false;
         refreshScans = 0;
         refreshProfileStartMs = System.currentTimeMillis();
         refreshCandidates = ProfileStats.refreshUrlCandidates(
@@ -1854,6 +1894,9 @@ public class MainActivity extends Activity {
             if (!xr.equals(p.getString(KEY_TOKEN_X_RESET, ""))) changed = true;
             e.putString(KEY_TOKEN_X_RESET, xr);
         }
+        // v3.20: baseline/delta harian teramati (satu aturan semua jalur).
+        TokenRealtime.recordDaily(p, e, r[1] >= 0 ? (int) r[1] : -1,
+                r[2], now);
         // v3.5: stempel sinkronisasi — ditulis tiap pindaian DOM yang
         // menemukan nilai (bukan bila pindaian kosong).
         e.putLong(KEY_TOKEN_SYNC_TIME, now);
@@ -1905,9 +1948,33 @@ public class MainActivity extends Activity {
         // menulis sesuatu (changed dihitung pemanggil; stempel
         // ditulis di sini supaya nilai yang sama pun tercatat segar).
         if (r[0] >= 0 || r[1] >= 0 || r[2] >= 0) {
+            TokenRealtime.recordDaily(p, e,
+                    r[0] >= 0 ? (int) r[0] : -1, r[1], now);
             e.putLong(KEY_TOKEN_SYNC_TIME, now);
         }
         e.apply();
+        return changed;
+    }
+
+    /** v3.20: tulis hasil Server Action fetchSubscriptionAction
+     *  (ProfileStats.parseSubscriptionAction long[4]) — aturan sama
+     *  applySubscriptionJson + reset dari resetsAt (detik Unix)
+     *  diformat tanggal lokal. Jumlah Tambahan hanya dari label
+     *  teks server, bukan topupBalance (satuan internal). */
+    static boolean applySubscriptionAction(StateStore p, long[] r) {
+        if (p == null || r == null || r.length < 4) return false;
+        if (r[0] < 0 && r[1] < 0 && r[2] < 0) return false;
+        boolean changed = applySubscriptionJson(p,
+                new long[]{r[0], r[1], r[2]});
+        if (r[3] > 0) {
+            String reset = "Reset: " + new java.text.SimpleDateFormat(
+                    "d MMM", new java.util.Locale("id", "ID"))
+                    .format(new java.util.Date(r[3] * 1000L));
+            if (!reset.equals(p.getString(KEY_TOKEN_RESET, ""))) {
+                p.edit().putString(KEY_TOKEN_RESET, reset).apply();
+                changed = true;
+            }
+        }
         return changed;
     }
 
@@ -1964,6 +2031,46 @@ public class MainActivity extends Activity {
     /** v3.2: pintu masuk pindaian sesudah halaman selesai dimuat —
      *  JSON subscription dulu (sekali per profil), lalu pindaian DOM. */
     private void runRefreshJsonOrScan(final int pid, final int seq) {
+        // v3.20: Server Action dulu (jalur terbukti sesi web),
+        // gagal -> JSON lama -> DOM.
+        if (!refreshActionTried) {
+            refreshActionTried = true;
+            try {
+                refreshWebView.evaluateJavascript(
+                        BrowserActivity.SUBSCRIPTION_ACTION_JS,
+                        new ValueCallback<String>() {
+                            @Override public void onReceiveValue(
+                                    String value) {
+                                if (!refreshRunning || refreshCancelled
+                                        || seq != refreshSeq
+                                        || pid != refreshCurrentPid) {
+                                    finishTokenRefreshCycle();
+                                    return;
+                                }
+                                String text = value == null ? ""
+                                        : AvatarPick.unescapeJsString(value);
+                                if (text.startsWith("SUBACT|")) {
+                                    long[] r = ProfileStats
+                                            .parseSubscriptionAction(
+                                                    text.substring(7));
+                                    if (r[0] >= 0 || r[1] >= 0
+                                            || r[2] >= 0) {
+                                        if (applySubscriptionAction(
+                                                prefs(pid), r)) {
+                                            buildProfileCards();
+                                        }
+                                        processNextRefreshProfile();
+                                        return;
+                                    }
+                                }
+                                runRefreshJsonOrScan(pid, seq);
+                            }
+                        });
+                return;
+            } catch (Exception e) {
+                // lanjut jalur lama di bawah
+            }
+        }
         if (!refreshJsonTried) {
             refreshJsonTried = true;
             runRefreshJson(pid, seq, 0);
@@ -2770,9 +2877,13 @@ public class MainActivity extends Activity {
         // akunzxc padahal tokennya terbaca). Akar masalahnya sudah
         // diperbaiki di BrowserActivity.storeTokenScanResult (dulu
         // pindaian DOM saat browsing tidak menulis stempel ini).
+        // v3.20: jam + relatif ("16:24:10 • baru saja") — perubahan
+        // realtime kelihatan hidup, bukan jam basi tanpa konteks.
         syncTv.setText(syncTime > 0
                 ? "Terakhir diperbarui "
                         + ProfileStats.formatSyncTime(syncTime)
+                        + " • " + TokenRealtime.relativeSyncText(
+                                syncTime, System.currentTimeMillis())
                 : "Terakhir diperbarui: belum disinkronkan");
         syncTv.setTextSize(11);
         syncTv.setTextColor(MUTED);
@@ -2780,6 +2891,26 @@ public class MainActivity extends Activity {
         syncTv.setEllipsize(TextUtils.TruncateAt.END);
         syncTv.setPadding(0, dp(2), 0, 0);
         block.addView(syncTv);
+        // v3.20: delta token hari ini TERAMATI di HP ini (server
+        // tidak mengekspos token harian — label jujur "teramati").
+        StateStore pr = prefs(pid);
+        String daily = TokenRealtime.dailyDeltaText(
+                pr.getString(KEY_TOKEN_DAY_DATE, ""),
+                System.currentTimeMillis(),
+                pr.getInt(KEY_TOKEN_DAY_FREE_BASE, -1),
+                pr.getInt(KEY_TOKEN_PCT, -1),
+                pr.getLong(KEY_TOKEN_DAY_X_BASE, -1),
+                pr.getLong(KEY_TOKEN_X_COUNT, -1));
+        if (!daily.isEmpty()) {
+            TextView dailyTv = new TextView(this);
+            dailyTv.setText(daily);
+            dailyTv.setTextSize(11);
+            dailyTv.setTextColor(MUTED);
+            dailyTv.setSingleLine(true);
+            dailyTv.setEllipsize(TextUtils.TruncateAt.END);
+            dailyTv.setPadding(0, dp(1), 0, 0);
+            block.addView(dailyTv);
+        }
         return block;
     }
 
@@ -3898,6 +4029,12 @@ public class MainActivity extends Activity {
                                         .remove(KEY_TOKEN_X_TIME)
                                         .remove(KEY_TOKEN_X_RESET)
                                         .remove(KEY_TOKEN_SYNC_TIME)
+                                        .remove(KEY_TOKEN_REST_PATH)
+                                        .remove(KEY_TOKEN_REST_FAIL_TIME)
+                                        .remove(KEY_TOKEN_REST_FAIL_STREAK)
+                                        .remove(KEY_TOKEN_DAY_DATE)
+                                        .remove(KEY_TOKEN_DAY_FREE_BASE)
+                                        .remove(KEY_TOKEN_DAY_X_BASE)
                                         .apply();
                                 // v1.8: hapus juga file avatar — tampilan
                                 // kembali ke logo "M" (bukan foto akun lama).

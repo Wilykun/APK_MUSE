@@ -648,6 +648,59 @@ public class BrowserActivity extends Activity {
                 + "return Promise.race([t,f]);})()";
         // SUBSCRIPTION_JSON_JS_END
     }
+    // v3.20: SERVER ACTION fetchSubscriptionAction (jalur token
+    // TERBUKTI untuk sesi web — riset GitHub 28 Des 2026: peraja/
+    // muse-multi, ldjx7, seekstars306, CodexBar; tidak ada push/
+    // websocket kuota di repo mana pun). POST same-origin dari
+    // dalam halaman dengan header Next-Action; action-id berubah
+    // tiap deploy muse.ai, jadi ditemukan dengan memindai chunk
+    // /_next/static/*.js halaman ini (maks 40), di-cache di
+    // localStorage origin, dan ditemukan ulang hanya bila server
+    // menjawab 400/404/409. Hanya origin muse.ai (path relatif),
+    // credentials include, tanpa isi chat. Balasan RSC diurai
+    // ProfileStats.parseSubscriptionAction. Gagal = 'SUBACT_FAIL'
+    // -> fallback JSON/DOM seperti biasa, tidak pernah angka palsu.
+    // (Penanda tes Node: SUBSCRIPTION_ACTION_JS_BEGIN/END)
+    static final String SUBSCRIPTION_ACTION_JS =
+            // SUBSCRIPTION_ACTION_JS_BEGIN
+            "(function(){"
+            + "function discover(){var srcs=[];var seen={};"
+            + "var els=document.querySelectorAll('script[src],link[rel=\"preload\"][as=\"script\"]');"
+            + "for(var i=0;i<els.length&&srcs.length<40;i++){var u=els[i].src||els[i].href||'';"
+            + "if(u.indexOf('/_next/static/')>=0&&!seen[u]){seen[u]=1;srcs.push(u);}}"
+            + "var chain=Promise.resolve('');"
+            + "srcs.forEach(function(u){chain=chain.then(function(found){"
+            + "if(found)return found;"
+            + "return fetch(u,{credentials:'include'}).then(function(r){return r.ok?r.text():'';})"
+            + ".then(function(t){var ix=t.indexOf('fetchSubscriptionAction');if(ix<0)return '';"
+            + "var seg=t.substring(Math.max(0,ix-400),ix);"
+            + "var m=seg.match(/[0-9a-f]{40,}/g);return m?m[m.length-1]:'';})"
+            + ".catch(function(){return '';});});});"
+            + "return chain;}"
+            + "function call(id){return fetch('/',{method:'POST',credentials:'include',"
+            + "headers:{'Next-Action':id,'Accept':'text/x-component',"
+            + "'Content-Type':'text/plain;charset=UTF-8'},"
+            + "body:'[{\"includeAgreement\":false}]'})"
+            + ".then(function(r){return r.text().then(function(t){return {ok:r.ok,code:r.status,text:t};});});}"
+            + "var work=(function(){var id='';"
+            + "try{id=localStorage.getItem('mm_sub_action_id')||'';}catch(e){}"
+            + "var first=id?call(id):discover().then(function(found){"
+            + "if(!found)throw 0;"
+            + "try{localStorage.setItem('mm_sub_action_id',found);}catch(e){}"
+            + "return call(found);});"
+            + "return first.then(function(res){"
+            + "if(res.ok&&res.text.indexOf('percentUsed')>=0)return 'SUBACT|'+res.text;"
+            + "if(res.code===400||res.code===404||res.code===409){"
+            + "try{localStorage.removeItem('mm_sub_action_id');}catch(e){}"
+            + "return discover().then(function(found){if(!found)return 'SUBACT_FAIL';"
+            + "try{localStorage.setItem('mm_sub_action_id',found);}catch(e){}"
+            + "return call(found).then(function(r2){"
+            + "return (r2.ok&&r2.text.indexOf('percentUsed')>=0)?'SUBACT|'+r2.text:'SUBACT_FAIL';});});}"
+            + "return 'SUBACT_FAIL';});})()"
+            + ".catch(function(){return 'SUBACT_FAIL';});"
+            + "var t=new Promise(function(res){setTimeout(function(){res('SUBACT_FAIL');},12000);});"
+            + "return Promise.race([t,work]);})()";
+            // SUBSCRIPTION_ACTION_JS_END
     // v2.0: IKON SITUS MUSE — cari <link rel=icon> / apple-touch-icon
     // di halaman yang dimuat, kembalikan href absolut terbaik:
     // apple-touch-icon diutamakan (+3, biasanya PNG besar), sizes
@@ -987,7 +1040,7 @@ public class BrowserActivity extends Activity {
             + "try{new MutationObserver(function(muts){for(var i=0;i<muts.length;i++){"
             + "if(muts[i].addedNodes&&muts[i].addedNodes.length>0){lastAdd=Date.now();reported=false;break;}}})"
             + ".observe(document.body,{childList:true,subtree:true});}catch(e){}"
-            + "setInterval(function(){if(lastAdd>0&&!reported&&Date.now()-lastAdd>4000){reported=true;"
+            + "setInterval(function(){if(lastAdd>0&&!reported&&Date.now()-lastAdd>2500){reported=true;"
             + "try{if(window.MuseMultiBridge)window.MuseMultiBridge.onReplySettled();}catch(e){}}},1000);})()";
             // CHAT_WATCH_JS_END
 
@@ -1029,8 +1082,9 @@ public class BrowserActivity extends Activity {
     // v3.2: JSON subscription sudah dicoba untuk baca ini (sekali per
     // baca — endpoint itu origin-level; gagal -> fallback pindaian DOM).
     private boolean usageJsonTried = false;
+    private boolean usageActionTried = false;
     private long lastChatTokenRead = 0;
-    private static final long CHAT_TOKEN_READ_MIN_GAP_MS = 30000;
+    private static final long CHAT_TOKEN_READ_MIN_GAP_MS = TokenRealtime.CHAT_READ_MIN_GAP_MS;
     private static final long USAGE_READ_TIMEOUT_MS = 15000;
     private static final long USAGE_READ_SCAN_DELAY_MS = 1500;
     private static final int USAGE_READ_MAX_SCANS = 2;
@@ -2073,36 +2127,19 @@ public class BrowserActivity extends Activity {
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                // v3.19: muse.ai + halaman login (Google/Meta/Apple)
-                // tetap di WebView; tautan eksternal lain dibuka di
-                // browser sistem supaya sesi/izin panel tidak dipakai
-                // situs sembarangan dan last_url tidak tercemar.
-                if (url == null) return false;
-                String host = "";
-                try {
-                    host = android.net.Uri.parse(url).getHost();
-                } catch (Exception ignored) {}
-                if (host == null) host = "";
-                host = host.toLowerCase(java.util.Locale.US);
-                boolean trusted = host.equals("muse.ai")
-                        || host.endsWith(".muse.ai")
-                        || host.endsWith(".google.com")
-                        || host.equals("google.com")
-                        || host.endsWith(".facebook.com")
-                        || host.endsWith(".meta.com")
-                        || host.endsWith(".apple.com")
-                        || host.endsWith(".microsoftonline.com");
-                if (trusted || !(url.startsWith("http://")
-                        || url.startsWith("https://"))) {
-                    return false;
-                }
+                // v3.20 (laporan Wily 28 Des 2026: "terpental ke
+                // browser"): http/https SELALU tetap di panel —
+                // kebijakan v3.19 yang melempar tautan eksternal ke
+                // browser sistem DIBALIK. Hanya skema non-web
+                // (tel:/mailto:/intent:/market: dll.) yang keluar.
+                if (NavPolicy.staysInPanel(url)) return false;
                 try {
                     Intent ext = new Intent(Intent.ACTION_VIEW,
                             android.net.Uri.parse(url));
                     startActivity(ext);
                     return true;
                 } catch (Exception ignored) {
-                    return false;
+                    return true; // skema tak dikenal: jangan muat di panel
                 }
             }
 
@@ -3425,6 +3462,9 @@ public class BrowserActivity extends Activity {
         // —" selamanya padahal nilai tokennya terbaca (bukti video
         // HP Wily 7 Des 2026 ~13:15 WIB). Aturan sama seperti jalur
         // lain: stempel ditulis bila pindaian ini menemukan nilai.
+        // v3.20: baseline/delta harian teramati (satu aturan).
+        TokenRealtime.recordDaily(prefs(pid), e,
+                r[1] >= 0 ? (int) r[1] : -1, r[2], now);
         e.putLong(MainActivity.KEY_TOKEN_SYNC_TIME, now);
         e.apply();
     }
@@ -3465,6 +3505,7 @@ public class BrowserActivity extends Activity {
         usageScans = 0;
         usageTabTried = false;
         usageJsonTried = false;
+        usageActionTried = false;
         usageScanScheduled = false;
         loadUsageCandidate();
     }
@@ -3569,6 +3610,41 @@ public class BrowserActivity extends Activity {
      *  selesai dimuat — JSON subscription dulu (sekali per baca),
      *  lalu pindaian DOM. */
     private void runUsageJsonOrScan(final int idx) {
+        // v3.20: Server Action dulu (terbukti sesi web), gagal ->
+        // JSON lama -> DOM.
+        if (!usageActionTried) {
+            usageActionTried = true;
+            try {
+                usageWebView.evaluateJavascript(
+                        SUBSCRIPTION_ACTION_JS,
+                        new ValueCallback<String>() {
+                            @Override public void onReceiveValue(
+                                    String value) {
+                                if (!usageReading
+                                        || idx != usageUrlIndex) return;
+                                String text = value == null ? ""
+                                        : AvatarPick.unescapeJsString(value);
+                                if (text.startsWith("SUBACT|")) {
+                                    long[] r = ProfileStats
+                                            .parseSubscriptionAction(
+                                                    text.substring(7));
+                                    if (r[0] >= 0 || r[1] >= 0
+                                            || r[2] >= 0) {
+                                        MainActivity
+                                                .applySubscriptionAction(
+                                                        prefs(profileId), r);
+                                        finishUsageRead();
+                                        return;
+                                    }
+                                }
+                                runUsageJsonOrScan(idx);
+                            }
+                        });
+                return;
+            } catch (Exception e) {
+                // lanjut jalur lama di bawah
+            }
+        }
         if (!usageJsonTried) {
             usageJsonTried = true;
             runUsageJson(idx, 0);
