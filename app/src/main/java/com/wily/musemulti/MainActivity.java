@@ -24,6 +24,7 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -362,6 +363,13 @@ public class MainActivity extends Activity {
     // BrowserActivity.onCreate + switchProfile, dihapus di onDestroy) —
     // kartu profil itu menampilkan "(aktif)" realtime di halaman awal.
     public static final String KEY_ACTIVE_PROFILE = "active_profile";
+    // v3.21: kategori daftar akun beranda (chip Semua/Login/Belum
+    // Login/Token Terbanyak/Gratis Penuh/Custom) + ambang Custom
+    // dalam juta token Tambahan — pilihan Wily tersimpan di
+    // pengaturan, selamat install timpa (StateStore yang sama).
+    public static final String KEY_HOME_CATEGORY = "home_category";
+    public static final String KEY_HOME_CUSTOM_MIN_M =
+            "home_custom_min_m";
     public static final String HOME_URL = "https://muse.ai";
 
     // Palet tema v1.5 — field instance (bukan static final) supaya bisa
@@ -401,6 +409,8 @@ public class MainActivity extends Activity {
     private Bitmap bgBitmap;
 
     private LinearLayout listContainer;
+    private ScrollView homeScroll; // v3.21: jaga posisi scroll rebuild
+    private LinearLayout categoryContainer; // v3.21: chip kategori
     private String searchQuery = ""; // v3.19: filter cari profil
     private Button lockBtnRef; // v3.19: label kunci disegarkan
     private LinearLayout summaryContainer;
@@ -477,13 +487,24 @@ public class MainActivity extends Activity {
         }
     };
 
-    /** Sidik jari nilai token semua profil (untuk deteksi berubah
-     *  antar-proses). Hanya nilai tampil + stempel sinkron. */
+    /** Sidik jari nilai tampil semua profil (deteksi berubah
+     *  antar-proses). v3.21: bukan token saja — status login,
+     *  waktu login, sesi berakhir, nama, dan jumlah profil ikut,
+     *  supaya urutan "yang baru login di atas" + kategori token
+     *  berubah REALTIME saat panel (:spaceN) menulis perubahan,
+     *  tanpa refresh manual. */
     private String tokenFingerprint() {
         StringBuilder sb = new StringBuilder();
+        sb.append(getProfileCount()).append('#');
         for (int i = 1; i <= getProfileCount(); i++) {
             StateStore p = prefs(i);
-            sb.append(p.getInt(KEY_TOKEN_PCT, -1)).append(',')
+            sb.append(isProfileLoggedIn(i) ? 1 : 0).append(',')
+              .append(p.getLong(KEY_LOGIN_SINCE, 0)).append(',')
+              .append(p.getLong(KEY_LAST_LOGIN_MILLIS, 0)).append(',')
+              .append(p.getBoolean(KEY_SESSION_EXPIRED, false)
+                      ? 1 : 0).append(',')
+              .append(getProfileName(i)).append(',')
+              .append(p.getInt(KEY_TOKEN_PCT, -1)).append(',')
               .append(p.getLong(KEY_TOKEN_X_COUNT, -1)).append(',')
               .append(p.getInt(KEY_TOKEN_X_PCT, -1)).append(',')
               .append(p.getLong(KEY_TOKEN_SYNC_TIME, 0)).append(';');
@@ -591,11 +612,12 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT));
 
         ScrollView scroll = new ScrollView(this);
+        homeScroll = scroll;
         // Transparan (bukan BG lagi) supaya gambar + scrim terlihat.
         scroll.setBackgroundColor(0x00000000);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(20), dp(16), dp(24));
+        root.setPadding(dp(12), dp(16), dp(12), dp(24)); // v3.21: ramping, grid 2 kolom
         scroll.addView(root, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         frame.addView(scroll, new FrameLayout.LayoutParams(
@@ -837,6 +859,23 @@ public class MainActivity extends Activity {
         });
         root.addView(searchBox);
 
+        // v3.21: chip kategori di atas daftar akun (permintaan
+        // Wily 29 Des 2026) — Semua/Login/Belum Login/Token
+        // Terbanyak/Gratis Penuh/Custom, bisa digeser horizontal,
+        // pilihan tersimpan + realtime mengikuti token/login.
+        HorizontalScrollView catScroll = new HorizontalScrollView(this);
+        catScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout.LayoutParams catScrollLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        catScrollLp.setMargins(0, 0, 0, dp(12));
+        catScroll.setLayoutParams(catScrollLp);
+        categoryContainer = new LinearLayout(this);
+        categoryContainer.setOrientation(LinearLayout.HORIZONTAL);
+        catScroll.addView(categoryContainer);
+        root.addView(catScroll);
+
         listContainer = new LinearLayout(this);
         listContainer.setOrientation(LinearLayout.VERTICAL);
         root.addView(listContainer);
@@ -979,21 +1018,27 @@ public class MainActivity extends Activity {
      * Profil yang memang sudah login beneran (ada cookie penanda login)
      * tidak disentuh sama sekali.
      */
+    // v3.21 (permintaan Wily 29 Des 2026: "data awas hilang
+    // kalau ditimpa"): migrasi destruktif lama DIPENSIUNKAN.
+    // Migrasi v1.3/v1.4/v1.5/v2.1 dulu menghapus cookie/flag/
+    // riwayat profil yang flag migrasinya belum terpasang —
+    // jalur yang bisa menghapus login sungguhan saat install
+    // timpa (mis. profil ditambah di versi lama lalu login
+    // sebelum flag terpasang). Sekarang hanya flag yang
+    // dipasang; data profil TIDAK PERNAH dihapus migrasi.
+    // Deteksi login dua sinyal + vonis terjaga v3.18 yang
+    // menentukan status, bukan penghapusan data.
     private void migrateLegacyCookieStatus() {
         for (int i = 1; i <= getProfileCount(); i++) {
             StateStore p = prefs(i);
-            if (p.getBoolean(KEY_MIGRATED_V13, false)) continue;
-            String stored = p.getString(KEY_COOKIES, "");
-            if (stored != null && !stored.trim().isEmpty()
-                    && !LoginStatus.isLoggedIn(stored)) {
-                p.edit().remove(KEY_COOKIES).apply();
+            if (!p.getBoolean(KEY_MIGRATED_V13, false)) {
+                p.edit().putBoolean(KEY_MIGRATED_V13, true).apply();
             }
-            p.edit().putBoolean(KEY_MIGRATED_V13, true).apply();
         }
     }
 
     /**
-     * Migrasi v1.4 (sekali jalan, flag TERPISAH dari v1.3): evaluasi ulang
+     * Migrasi v1.4 (sekali jalan, flag TERPISAH dari v1.3): DIPENSIUNKAN v3.21 — hanya memasang flag, tidak menghapus data (lihat migrateLegacyCookieStatus). evaluasi ulang
      * SEMUA profil dengan LoginStatus yang diperketat. Penyebab bug v1.3:
      * profil M5 menyimpan cookie anonim yang lolos penanda longgar v1.3
      * ("muse"/"user"/"access"), jadi migrasi v1.3 menilainya login dan
@@ -1006,18 +1051,14 @@ public class MainActivity extends Activity {
     private void migrateV14LoginStatus() {
         for (int i = 1; i <= getProfileCount(); i++) {
             StateStore p = prefs(i);
-            if (p.getBoolean(KEY_MIGRATED_V14, false)) continue;
-            String stored = p.getString(KEY_COOKIES, "");
-            if (stored != null && !stored.trim().isEmpty()
-                    && !LoginStatus.isLoggedIn(stored)) {
-                p.edit().remove(KEY_COOKIES).apply();
+            if (!p.getBoolean(KEY_MIGRATED_V14, false)) {
+                p.edit().putBoolean(KEY_MIGRATED_V14, true).apply();
             }
-            p.edit().putBoolean(KEY_MIGRATED_V14, true).apply();
         }
     }
 
     /**
-     * Migrasi v1.5 (sekali jalan, flag TERPISAH): RESET TOTAL ke BELUM LOGIN.
+     * Migrasi v1.5 (sekali jalan, flag TERPISAH): RESET TOTAL ke BELUM LOGIN. DIPENSIUNKAN v3.21 — hanya memasang flag, tidak menghapus data (lihat migrateLegacyCookieStatus).
      * Hitungan login v1.1-v1.4 terbukti tidak bisa dipercaya (screenshot
      * 19:31 WIB: v1.4 masih "1/5 LOGIN" padahal Wily memastikan belum ada
      * yang login), jadi cookie tersimpan + flag + timestamp + riwayat SEMUA
@@ -1027,17 +1068,14 @@ public class MainActivity extends Activity {
     private void migrateV15LoginStatus() {
         for (int i = 1; i <= getProfileCount(); i++) {
             StateStore p = prefs(i);
-            if (p.getBoolean(KEY_MIGRATED_V15, false)) continue;
-            p.edit().remove(KEY_COOKIES)
-                    .remove(KEY_LOGIN_CONFIRMED)
-                    .remove(KEY_LOGIN_SINCE)
-                    .remove(KEY_LOGIN_HISTORY)
-                    .putBoolean(KEY_MIGRATED_V15, true).apply();
+            if (!p.getBoolean(KEY_MIGRATED_V15, false)) {
+                p.edit().putBoolean(KEY_MIGRATED_V15, true).apply();
+            }
         }
     }
 
     /**
-     * Migrasi v2.1 (sekali jalan, flag di PREF_SETTINGS): bersihkan
+     * Migrasi v2.1 (sekali jalan, flag di PREF_SETTINGS): DIPENSIUNKAN v3.21 — hanya memasang flag, tidak menghapus data (lihat migrateLegacyCookieStatus). bersihkan
      * kontaminasi BUG SESI BOCOR (bukti HP Wily 4 Des 2026 ~06:18 WIB —
      * buka "Akun Muse 2" yang kosong malah langsung login sebagai
      * Muse 1; Total Cookie jadi dobel 15+15=30). Penyebab: onCreate
@@ -1064,85 +1102,9 @@ public class MainActivity extends Activity {
      */
     private void migrateV21SessionLeak() {
         StateStore sp = settingsPrefs(this);
-        if (sp.getBoolean(KEY_MIGRATED_V21_SESSION_LEAK, false)) return;
-        int total = getProfileCount();
-        // (a) belum confirmed tapi punya cookie -> hapus cookie.
-        for (int i = 1; i <= total; i++) {
-            StateStore p = prefs(i);
-            boolean confirmed = p.getBoolean(KEY_LOGIN_CONFIRMED, false);
-            String cookies = p.getString(KEY_COOKIES, "");
-            if (!confirmed && cookies != null && !cookies.trim().isEmpty()) {
-                p.edit().remove(KEY_COOKIES).apply();
-            }
-        }
-        // (b) dedup: kelompokkan profil confirmed berdasarkan isi
-        // KEY_COOKIES yang sama persis.
-        java.util.Map<String, java.util.List<Integer>> groups =
-                new java.util.LinkedHashMap<String, java.util.List<Integer>>();
-        for (int i = 1; i <= total; i++) {
-            StateStore p = prefs(i);
-            if (!p.getBoolean(KEY_LOGIN_CONFIRMED, false)) continue;
-            String c = p.getString(KEY_COOKIES, "");
-            if (c == null || c.trim().isEmpty()) continue;
-            java.util.List<Integer> g = groups.get(c);
-            if (g == null) {
-                g = new java.util.ArrayList<Integer>();
-                groups.put(c, g);
-            }
-            g.add(i);
-        }
-        for (java.util.List<Integer> g : groups.values()) {
-            if (g.size() < 2) continue;
-            int keep = g.get(0);
-            long best = loginTimeFor(prefs(keep));
-            for (int k = 1; k < g.size(); k++) {
-                long t = loginTimeFor(prefs(g.get(k)));
-                if (t < best) {
-                    best = t;
-                    keep = g.get(k);
-                }
-            }
-            for (int id : g) {
-                if (id != keep) cleanContaminatedProfile(id);
-            }
-        }
-        sp.edit().putBoolean(KEY_MIGRATED_V21_SESSION_LEAK, true).apply();
-    }
-
-    /** Waktu login profil untuk migrasi dedup: KEY_LOGIN_SINCE dulu,
-     *  lalu KEY_LAST_LOGIN_MILLIS, lalu 0 (paling awal bila tidak ada). */
-    private long loginTimeFor(StateStore p) {
-        long t = p.getLong(KEY_LOGIN_SINCE, 0);
-        if (t > 0) return t;
-        return p.getLong(KEY_LAST_LOGIN_MILLIS, 0);
-    }
-
-    /** Bersihkan profil yang terkontaminasi sesi profil lain (migrasi
-     *  v2.1): hapus cookie + flag login + timestamp + riwayat login +
-     *  data token + avatar OTOMATIS. Avatar MANUAL milik pengguna TIDAK
-     *  dihapus (file + flag dipertahankan). Nama custom + URL terakhir +
-     *  "terakhir dibuka" dipertahankan. */
-    private void cleanContaminatedProfile(int id) {
-        StateStore p = prefs(id);
-        boolean manual = p.getBoolean(KEY_AVATAR_MANUAL, false);
-        p.edit().remove(KEY_COOKIES)
-                .remove(KEY_LOGIN_CONFIRMED)
-                .remove(KEY_LOGIN_SINCE)
-                .remove(KEY_LOGIN_HISTORY)
-                .remove(KEY_LAST_LOGIN_MILLIS)
-                .remove(KEY_TOKEN_COUNT)
-                .remove(KEY_TOKEN_PCT)
-                .remove(KEY_TOKEN_TIME)
-                .remove(KEY_TOKEN_RESET)
-                .remove(KEY_TOKEN_X_COUNT)
-                .remove(KEY_TOKEN_X_PCT)
-                .remove(KEY_TOKEN_X_TIME)
-                .remove(KEY_TOKEN_X_RESET)
-                .remove(KEY_AVATAR_URL)
-                .apply();
-        if (!manual) {
-            p.edit().remove(KEY_AVATAR_MANUAL).apply();
-            ProfileAvatar.deleteAvatar(this, id);
+        if (!sp.getBoolean(KEY_MIGRATED_V21_SESSION_LEAK, false)) {
+            sp.edit().putBoolean(KEY_MIGRATED_V21_SESSION_LEAK,
+                    true).apply();
         }
     }
 
@@ -2466,29 +2428,229 @@ public class MainActivity extends Activity {
             boolean on = LockStore.isEnabled(this);
             lockBtnRef.setText(on ? "KUNCI: AKTIF" : "KUNCI");
         }
+        // v3.21: grid horizontal kartu kecil + kategori + urutan
+        // login-di-atas (HomeCards). Posisi scroll dijaga supaya
+        // sortir ulang realtime tidak melompatkan halaman.
+        refreshCategoryChips();
+        final int keepScrollY = homeScroll != null
+                ? homeScroll.getScrollY() : 0;
         listContainer.removeAllViews();
+        int count = getProfileCount();
+        boolean[] loggedIn = new boolean[count];
+        long[] loginRecency = new long[count];
+        long[] lastOpened = new long[count];
+        long[] extraCount = new long[count];
+        int[] freePct = new int[count];
+        for (int i = 1; i <= count; i++) {
+            StateStore p = prefs(i);
+            loggedIn[i - 1] = isProfileLoggedIn(i);
+            loginRecency[i - 1] = Math.max(
+                    p.getLong(KEY_LOGIN_SINCE, 0),
+                    p.getLong(KEY_LAST_LOGIN_MILLIS, 0));
+            lastOpened[i - 1] = p.getLong(KEY_LAST_OPENED, 0);
+            extraCount[i - 1] = p.getLong(KEY_TOKEN_X_COUNT, -1);
+            freePct[i - 1] = p.getInt(KEY_TOKEN_PCT, -1);
+        }
+        int category = HomeCards.normalizeCategory(
+                settingsPrefs(this).getInt(KEY_HOME_CATEGORY,
+                        HomeCards.CAT_SEMUA));
+        long customMin = (long) Math.max(0, settingsPrefs(this)
+                .getInt(KEY_HOME_CUSTOM_MIN_M, 10)) * 1000000L;
+        int[] order = HomeCards.displayOrder(count, category,
+                loggedIn, loginRecency, lastOpened, extraCount,
+                freePct, customMin);
+        int widthDp = (int) (getResources().getDisplayMetrics()
+                .widthPixels
+                / getResources().getDisplayMetrics().density);
+        int columns = HomeCards.columnsForWidthDp(widthDp);
         int shown = 0;
-        for (int i = 1; i <= getProfileCount(); i++) {
+        LinearLayout gridRow = null;
+        for (int idx = 0; idx < order.length; idx++) {
+            int i = order[idx];
             if (!searchQuery.isEmpty()
                     && !getProfileName(i).toLowerCase(Locale.US)
                             .contains(searchQuery)) {
                 continue;
             }
-            listContainer.addView(buildCard(i));
+            if (shown % columns == 0) {
+                gridRow = new LinearLayout(this);
+                gridRow.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams rowLp =
+                        new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT);
+                gridRow.setLayoutParams(rowLp);
+                listContainer.addView(gridRow);
+            } else {
+                View gap = new View(this);
+                gap.setLayoutParams(new LinearLayout.LayoutParams(
+                        dp(8), ViewGroup.LayoutParams.WRAP_CONTENT));
+                gridRow.addView(gap);
+            }
+            LinearLayout card = buildCard(i);
+            card.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            gridRow.addView(card);
             shown++;
+        }
+        // Baris terakhir yang tidak penuh: penyeimbang kosong
+        // supaya kartu terakhir tetap setengah lebar, bukan
+        // melebar selebar layar.
+        if (shown > 0 && shown % columns != 0 && gridRow != null) {
+            for (int k = shown % columns; k < columns; k++) {
+                View gap = new View(this);
+                gap.setLayoutParams(new LinearLayout.LayoutParams(
+                        dp(8), ViewGroup.LayoutParams.WRAP_CONTENT));
+                gridRow.addView(gap);
+                View filler = new View(this);
+                filler.setLayoutParams(new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                gridRow.addView(filler);
+            }
         }
         if (shown == 0) {
             TextView empty = new TextView(this);
-            empty.setText("Tidak ada profil yang cocok dengan pencarian.");
+            empty.setText(!searchQuery.isEmpty()
+                    ? "Tidak ada profil yang cocok dengan pencarian."
+                    : category == HomeCards.CAT_CUSTOM
+                            ? "Tidak ada profil dengan Token Tambahan "
+                                    + ">= ambang Custom. Ketuk chip "
+                                    + "Custom lagi untuk mengatur ambang."
+                            : "Tidak ada profil di kategori ini.");
             empty.setTextSize(13);
             empty.setTextColor(MUTED);
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(dp(16), dp(24), dp(16), dp(24));
             listContainer.addView(empty);
         }
+        if (homeScroll != null && keepScrollY > 0) {
+            homeScroll.post(new Runnable() {
+                @Override public void run() {
+                    homeScroll.scrollTo(0, keepScrollY);
+                }
+            });
+        }
         // v3.7: segarkan shortcut dinamis tiap daftar profil berubah
         // (tekan lama ikon aplikasi → buka profil langsung).
         ProfileShortcuts.refresh(this);
+    }
+
+    /**
+     * v3.21: chip kategori di atas daftar akun — Semua / Login /
+     * Belum Login / Token Terbanyak / Gratis Penuh / Custom
+     * (permintaan Wily 29 Des 2026: kategori sesuai token/custom,
+     * rapi, bisa diatur, token tiap akun ketahuan realtime).
+     * Pilihan + ambang Custom tersimpan di pengaturan (selamat
+     * install timpa). Chip Custom menampilkan ambangnya; ketuk
+     * chip Custom saat sudah aktif (atau tekan lama) untuk
+     * mengatur ambang juta Token Tambahan.
+     */
+    private void refreshCategoryChips() {
+        if (categoryContainer == null) return;
+        categoryContainer.removeAllViews();
+        final int active = HomeCards.normalizeCategory(
+                settingsPrefs(this).getInt(KEY_HOME_CATEGORY,
+                        HomeCards.CAT_SEMUA));
+        final int customMinM = Math.max(0, settingsPrefs(this)
+                .getInt(KEY_HOME_CUSTOM_MIN_M, 10));
+        for (int c = 0; c < HomeCards.CAT_COUNT; c++) {
+            final int cat = c;
+            Button chip = new Button(this);
+            String label = HomeCards.CATEGORY_LABELS[c];
+            if (cat == HomeCards.CAT_CUSTOM) {
+                label = label + " >=" + customMinM + "M";
+            }
+            chip.setText(label);
+            chip.setTextSize(12);
+            chip.setSingleLine(true);
+            boolean selected = cat == active;
+            chip.setBackground(selected
+                    ? primaryBtnBg() : outlineBtnBg(BORDER));
+            styleButton(chip, selected ? PRIMARY_BTN_TEXT : TEXT);
+            chip.setPadding(dp(14), 0, dp(14), 0);
+            LinearLayout.LayoutParams chipLp =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            dp(44));
+            chipLp.setMargins(0, 0, dp(8), 0);
+            chip.setLayoutParams(chipLp);
+            chip.setContentDescription("Kategori " + label);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (cat == HomeCards.CAT_CUSTOM
+                            && active == HomeCards.CAT_CUSTOM) {
+                        showCustomCategoryDialog();
+                        return;
+                    }
+                    settingsPrefs(MainActivity.this).edit()
+                            .putInt(KEY_HOME_CATEGORY, cat).apply();
+                    buildProfileCards();
+                }
+            });
+            if (cat == HomeCards.CAT_CUSTOM) {
+                chip.setOnLongClickListener(
+                        new View.OnLongClickListener() {
+                            @Override
+                            public boolean onLongClick(View v) {
+                                showCustomCategoryDialog();
+                                return true;
+                            }
+                        });
+            }
+            categoryContainer.addView(chip);
+        }
+    }
+
+    /** Dialog ambang Custom: minimal Token Tambahan (juta). */
+    private void showCustomCategoryDialog() {
+        final EditText input = new EditText(this);
+        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        input.setText(String.valueOf(Math.max(0, settingsPrefs(this)
+                .getInt(KEY_HOME_CUSTOM_MIN_M, 10))));
+        input.setSelection(input.getText().length());
+        input.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        input.setTextSize(16);
+        input.setTextColor(TEXT);
+        input.setHint("10");
+        input.setHintTextColor(MUTED);
+        input.setBackgroundColor(CARD2);
+        int pad = dp(16);
+        input.setPadding(pad, pad, pad, pad);
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("Kategori Custom")
+                .setMessage("Tampilkan akun dengan Token Tambahan "
+                        + "minimal (juta token), terbanyak di atas. "
+                        + "Contoh: 10 = minimal 10M.")
+                .setView(input)
+                .setPositiveButton("Simpan",
+                        new android.content.DialogInterface
+                                .OnClickListener() {
+                            @Override
+                            public void onClick(
+                                    android.content.DialogInterface d,
+                                    int which) {
+                                int minM = 10;
+                                try {
+                                    minM = Integer.parseInt(input
+                                            .getText().toString()
+                                            .trim());
+                                } catch (Exception ignored) {
+                                }
+                                if (minM < 0) minM = 0;
+                                if (minM > 100000) minM = 100000;
+                                settingsPrefs(MainActivity.this)
+                                        .edit()
+                                        .putInt(KEY_HOME_CUSTOM_MIN_M,
+                                                minM)
+                                        .putInt(KEY_HOME_CATEGORY,
+                                                HomeCards.CAT_CUSTOM)
+                                        .apply();
+                                buildProfileCards();
+                            }
+                        })
+                .setNegativeButton("Batal", null)
+                .show();
+        themeDialog(dlg);
     }
 
     /**
@@ -2880,14 +3042,14 @@ public class MainActivity extends Activity {
         // v3.20: jam + relatif ("16:24:10 • baru saja") — perubahan
         // realtime kelihatan hidup, bukan jam basi tanpa konteks.
         syncTv.setText(syncTime > 0
-                ? "Terakhir diperbarui "
+                ? "Diperbarui "
                         + ProfileStats.formatSyncTime(syncTime)
                         + " • " + TokenRealtime.relativeSyncText(
                                 syncTime, System.currentTimeMillis())
-                : "Terakhir diperbarui: belum disinkronkan");
+                : "Diperbarui: belum disinkronkan");
         syncTv.setTextSize(11);
         syncTv.setTextColor(MUTED);
-        syncTv.setSingleLine(true);
+        syncTv.setMaxLines(2);
         syncTv.setEllipsize(TextUtils.TruncateAt.END);
         syncTv.setPadding(0, dp(2), 0, 0);
         block.addView(syncTv);
@@ -2906,7 +3068,7 @@ public class MainActivity extends Activity {
             dailyTv.setText(daily);
             dailyTv.setTextSize(11);
             dailyTv.setTextColor(MUTED);
-            dailyTv.setSingleLine(true);
+            dailyTv.setMaxLines(2);
             dailyTv.setEllipsize(TextUtils.TruncateAt.END);
             dailyTv.setPadding(0, dp(1), 0, 0);
             block.addView(dailyTv);
@@ -2930,16 +3092,18 @@ public class MainActivity extends Activity {
         android.widget.ImageView ic = new android.widget.ImageView(this);
         ic.setImageResource(extra ? R.drawable.ic_token_plus : R.drawable.ic_token);
         ic.setColorFilter(detected ? GREEN : MUTED);
-        LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(dp(16), dp(16));
-        icLp.setMargins(0, 0, dp(6), 0);
+        LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(dp(14), dp(14));
+        icLp.setMargins(0, 0, dp(5), 0);
         ic.setLayoutParams(icLp);
         line.addView(ic);
         TextView tv = new TextView(this);
-        tv.setText(tokenKindLineText(pid, extra));
+        // v3.21: teks ringkas kartu kecil ("Tambahan: 31M • 0%
+        // digunakan") — jumlah token tetap jelas terbaca.
+        tv.setText(HomeCards.compactTokenLine(extra, c, pc));
         tv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         tv.setTextSize(11);
         tv.setTextColor(detected ? GREEN : MUTED);
-        tv.setSingleLine(true);
+        tv.setMaxLines(2);
         tv.setEllipsize(TextUtils.TruncateAt.END);
         line.addView(tv, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -3686,22 +3850,26 @@ public class MainActivity extends Activity {
         // v1.5: login = flag halaman DAN cookie penanda login bernilai token.
         final boolean active = isProfileLoggedIn(profileId);
 
+        // v3.21: kartu KECIL horizontal (grid 2 kolom di HP,
+        // permintaan Wily 29 Des 2026 dari video) — padding,
+        // avatar, teks, dan tombol dirampingkan; semua info +
+        // fungsi lama tetap ada.
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(cardBg());
         // Padding atas 0 supaya strip aksen menempel di tepi atas kartu.
-        card.setPadding(dp(14), 0, dp(14), dp(14));
+        card.setPadding(dp(10), 0, dp(10), dp(10));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(0, 0, 0, dp(12));
+        lp.setMargins(0, 0, 0, dp(10));
         card.setLayoutParams(lp);
 
         // Strip aksen pixel di tepi atas kartu: hijau kalau sudah login.
         View strip = new View(this);
         strip.setBackgroundColor(active ? GREEN : BORDER);
         LinearLayout.LayoutParams stripLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(4));
-        stripLp.setMargins(0, 0, 0, dp(12));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(3));
+        stripLp.setMargins(0, 0, 0, dp(8));
         strip.setLayoutParams(stripLp);
         card.addView(strip);
 
@@ -3714,9 +3882,11 @@ public class MainActivity extends Activity {
         topRow.setGravity(Gravity.CENTER_VERTICAL);
 
         FrameLayout avatarBox = ProfileAvatar.avatarContainer(
-                this, profileId, 56, avatarBg(), 18, GREEN);
-        LinearLayout.LayoutParams avLp = new LinearLayout.LayoutParams(dp(56), dp(56));
-        avLp.setMargins(0, 0, dp(12), 0);
+                this, profileId, 44, avatarBg(), 15, GREEN);
+        avatarBox.setContentDescription(
+                "Avatar " + name + " — ketuk untuk ganti foto");
+        LinearLayout.LayoutParams avLp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        avLp.setMargins(0, 0, dp(8), 0);
         avatarBox.setLayoutParams(avLp);
         ProfileAvatar.refreshAvatarContainer(this, profileId, active, avatarBox);
         // v1.9: ketuk avatar/logo untuk PILIH FOTO MANUAL dari galeri
@@ -3762,9 +3932,9 @@ public class MainActivity extends Activity {
             nameView.setText(name);
         }
         nameView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        nameView.setTextSize(18);
+        nameView.setTextSize(15);
         nameView.setTextColor(TEXT);
-        nameView.setSingleLine(true);
+        nameView.setMaxLines(2);
         nameView.setEllipsize(TextUtils.TruncateAt.END);
         nameRow.addView(nameView, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -3772,10 +3942,10 @@ public class MainActivity extends Activity {
         editBtn.setImageResource(R.drawable.ic_edit);
         editBtn.setColorFilter(MUTED);
         editBtn.setBackgroundColor(0x00000000);
-        editBtn.setPadding(dp(14), dp(14), dp(14), dp(14));
+        editBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
         editBtn.setContentDescription("Ubah nama profil");
-        LinearLayout.LayoutParams editLp = new LinearLayout.LayoutParams(dp(48), dp(48));
-        editLp.setMargins(dp(4), 0, 0, 0);
+        LinearLayout.LayoutParams editLp = new LinearLayout.LayoutParams(dp(36), dp(44));
+        editLp.setMargins(dp(2), 0, 0, 0);
         editBtn.setLayoutParams(editLp);
         View.OnClickListener renameClick = new View.OnClickListener() {
             @Override public void onClick(View v) {
@@ -3787,31 +3957,24 @@ public class MainActivity extends Activity {
         nameRow.addView(editBtn);
         info.addView(nameRow);
 
-        TextView subView = new TextView(this);
-        String lastText = lastOpened > 0
-                ? "Terakhir dibuka " + new SimpleDateFormat(
-                        "dd MMM yyyy HH:mm", Locale.getDefault()).format(new Date(lastOpened))
-                : "muse.ai  •  belum pernah dibuka";
-        subView.setText(lastText);
-        subView.setTextSize(12);
-        subView.setTextColor(MUTED);
-        subView.setSingleLine(true);
-        subView.setEllipsize(TextUtils.TruncateAt.END);
-        subView.setPadding(0, dp(3), 0, 0);
-        info.addView(subView);
         topRow.addView(info);
         card.addView(topRow);
 
-        // v1.9: petunjuk kecil — avatar bisa diketuk untuk pilih foto manual.
-        TextView avatarHint = new TextView(this);
-        avatarHint.setText("Ketuk avatar untuk ganti foto");
-        avatarHint.setTypeface(Typeface.MONOSPACE);
-        avatarHint.setTextSize(11);
-        avatarHint.setTextColor(MUTED);
-        avatarHint.setSingleLine(true);
-        avatarHint.setEllipsize(TextUtils.TruncateAt.END);
-        avatarHint.setPadding(0, dp(4), 0, 0);
-        card.addView(avatarHint);
+        // v3.21: terakhir dibuka selebar kartu (di kartu setengah
+        // lebar, di samping avatar teks ini terpotong). Petunjuk
+        // "ketuk avatar" jadi contentDescription avatar saja.
+        TextView subView = new TextView(this);
+        String lastText = lastOpened > 0
+                ? "Dibuka " + new SimpleDateFormat(
+                        "dd MMM yyyy HH:mm", Locale.getDefault()).format(new Date(lastOpened))
+                : "muse.ai  •  belum pernah dibuka";
+        subView.setText(lastText);
+        subView.setTextSize(11);
+        subView.setTextColor(MUTED);
+        subView.setSingleLine(true);
+        subView.setEllipsize(TextUtils.TruncateAt.END);
+        subView.setPadding(0, dp(6), 0, 0);
+        card.addView(subView);
 
         // v2.2: DUA BARIS TOKEN di kartu profil, dekat avatar — Token
         // Gratis + Token Tambahan, masing-masing dengan bar limit 0–100%
@@ -3836,15 +3999,17 @@ public class MainActivity extends Activity {
         chip.setCompoundDrawablesWithIntrinsicBounds(
                 iconSmall(active ? R.drawable.ic_cookie : R.drawable.ic_circle,
                         active ? GREEN : expired ? AMBER : MUTED), null, null, null);
-        chip.setCompoundDrawablePadding(dp(8));
+        chip.setCompoundDrawablePadding(dp(6));
         chip.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         chip.setTextSize(11);
+        chip.setGravity(Gravity.CENTER);
+        chip.setMaxLines(2);
         chip.setTextColor(active ? GREEN : expired ? AMBER : MUTED);
         chip.setBackground(chipBg(active));
-        chip.setPadding(dp(12), dp(8), dp(12), dp(8));
+        chip.setPadding(dp(8), dp(6), dp(8), dp(6));
         LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        chipLp.setMargins(0, dp(12), 0, dp(12));
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        chipLp.setMargins(0, dp(8), 0, dp(8));
         chip.setLayoutParams(chipLp);
         card.addView(chip);
 
@@ -3855,21 +4020,20 @@ public class MainActivity extends Activity {
         TextView isoView = new TextView(this);
         if (Isolation.isIsolatedSlot(profileId)
                 && MuseMultiApp.isIsolationSupported()) {
-            isoView.setText("TERISOLASI  •  proses :space" + profileId
-                    + "  •  sesi tidak dibagikan");
+            isoView.setText("TERISOLASI  •  :space" + profileId);
             isoView.setTextColor(GREEN);
         } else if (Isolation.isIsolatedSlot(profileId)) {
-            isoView.setText("BERSAMA  •  HP ini tidak mendukung isolasi "
-                    + "(Android di bawah 9)");
+            isoView.setText("BERSAMA  •  Android di bawah 9");
             isoView.setTextColor(AMBER);
         } else {
-            isoView.setText("BERSAMA  •  berbagi proses dengan profil 8+ "
-                    + "(seperti sebelum v3.7)");
+            isoView.setText("BERSAMA  •  proses bersama");
             isoView.setTextColor(AMBER);
         }
         isoView.setTypeface(Typeface.MONOSPACE);
         isoView.setTextSize(11);
-        isoView.setPadding(0, 0, 0, dp(12));
+        isoView.setSingleLine(true);
+        isoView.setEllipsize(TextUtils.TruncateAt.END);
+        isoView.setPadding(0, 0, 0, dp(8));
         card.addView(isoView);
 
         // v2.8 (permintaan Wily, 4 Des 2026 ~13:14 WIB): baris LOGIN/
@@ -3882,28 +4046,24 @@ public class MainActivity extends Activity {
         // angka palsu). Muat di HP: "RIWAYAT LOGIN" (13 char) + "04 Des
         // 2026 05:17" (17 char) monospace 12sp (~7.2dp/char) = ~216dp,
         // jauh di bawah ~358dp lebar konten.
+        // v3.21: kartu setengah lebar — label + nilai bertumpuk
+        // vertikal (sebaris tidak muat, nilai terpotong).
         LinearLayout historyRow = new LinearLayout(this);
-        historyRow.setOrientation(LinearLayout.HORIZONTAL);
+        historyRow.setOrientation(LinearLayout.VERTICAL);
         TextView historyLabel = new TextView(this);
         historyLabel.setText("RIWAYAT LOGIN");
         historyLabel.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        historyLabel.setTextSize(12);
-        historyLabel.setTextColor(GREEN);
+        historyLabel.setTextSize(11);
+        historyLabel.setTextColor(MUTED);
         historyLabel.setSingleLine(true);
-        historyLabel.setPadding(0, dp(2), 0, 0);
         historyLabel.setGravity(Gravity.LEFT);
-        historyLabel.setLayoutParams(new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView historyValue = new TextView(this);
         historyValue.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        historyValue.setTextSize(12);
+        historyValue.setTextSize(11);
         historyValue.setTextColor(GREEN);
         historyValue.setSingleLine(true);
         historyValue.setEllipsize(TextUtils.TruncateAt.END);
-        historyValue.setPadding(0, dp(2), 0, 0);
-        historyValue.setGravity(Gravity.RIGHT);
-        historyValue.setLayoutParams(new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        historyValue.setGravity(Gravity.LEFT);
         long since = p.getLong(KEY_LOGIN_SINCE, 0);
         historyValue.setText(ProfileStats.formatLoginHistory(since));
         historyRow.addView(historyLabel);
@@ -3925,7 +4085,8 @@ public class MainActivity extends Activity {
                         PRIMARY_BTN_TEXT), null, null, null);
         openBtn.setCompoundDrawablePadding(dp(8));
         LinearLayout.LayoutParams openLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
+        openLp.setMargins(0, dp(10), 0, 0);
         openBtn.setLayoutParams(openLp);
         openBtn.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -3957,7 +4118,7 @@ public class MainActivity extends Activity {
         row2.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams row2Lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        row2Lp.setMargins(0, dp(10), 0, 0);
+        row2Lp.setMargins(0, dp(8), 0, 0);
         row2.setLayoutParams(row2Lp);
 
         // v1.5: tombol MODE HP/PC DIHAPUS atas permintaan Wily ("itu apaan
@@ -3965,14 +4126,18 @@ public class MainActivity extends Activity {
         // ada tombol HAPUS AKUN (ikon trash vector, merah).
         final Button deleteBtn = new Button(this);
         deleteBtn.setText("HAPUS AKUN");
-        deleteBtn.setTextSize(12);
+        deleteBtn.setTextSize(11);
+        deleteBtn.setMaxLines(2);
+        deleteBtn.setContentDescription("Hapus akun");
         deleteBtn.setBackground(deleteBtnBg());
         styleButton(deleteBtn, RED);
+        // v3.21: ikon di atas label — muat di kartu setengah lebar.
         deleteBtn.setCompoundDrawablesWithIntrinsicBounds(
-                icon(R.drawable.ic_trash, RED), null, null, null);
-        deleteBtn.setCompoundDrawablePadding(dp(6));
+                null, icon(R.drawable.ic_trash, RED), null, null);
+        deleteBtn.setCompoundDrawablePadding(dp(2));
+        deleteBtn.setPadding(dp(2), dp(6), dp(2), dp(6));
         LinearLayout.LayoutParams delLp = new LinearLayout.LayoutParams(
-                0, dp(48), 1f);
+                0, dp(56), 1f);
         delLp.setMargins(0, 0, dp(8), 0);
         deleteBtn.setLayoutParams(delLp);
         // Minimal 1 profil harus tersisa: bila hanya 1, tombol nonaktif.
@@ -3988,14 +4153,17 @@ public class MainActivity extends Activity {
 
         Button resetBtn = new Button(this);
         resetBtn.setText("RESET COOKIE");
+        resetBtn.setMaxLines(2);
+        resetBtn.setContentDescription("Reset cookie");
         resetBtn.setCompoundDrawablesWithIntrinsicBounds(
-                icon(R.drawable.ic_refresh, RED), null, null, null);
-        resetBtn.setCompoundDrawablePadding(dp(6));
-        resetBtn.setTextSize(12);
+                null, icon(R.drawable.ic_refresh, RED), null, null);
+        resetBtn.setCompoundDrawablePadding(dp(2));
+        resetBtn.setPadding(dp(2), dp(6), dp(2), dp(6));
+        resetBtn.setTextSize(11);
         resetBtn.setBackground(outlineBtnBg(RED_BORDER));
         styleButton(resetBtn, RED);
         LinearLayout.LayoutParams resetLp = new LinearLayout.LayoutParams(
-                0, dp(48), 1f);
+                0, dp(56), 1f);
         resetBtn.setLayoutParams(resetLp);
         resetBtn.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -4271,6 +4439,15 @@ public class MainActivity extends Activity {
             else if (v instanceof Integer) e.putInt(en.getKey(), (Integer) v);
             else if (v instanceof Boolean) e.putBoolean(en.getKey(), (Boolean) v);
             else if (v instanceof Float) e.putFloat(en.getKey(), (Float) v);
+            // v3.21: StateStore.decode mengembalikan Double untuk
+            // angka desimal — dulu nilai Double TIDAK disalin saat
+            // profil bergeser (data hilang diam-diam).
+            else if (v instanceof Double) {
+                e.putFloat(en.getKey(),
+                        ((Double) v).floatValue());
+            } else if (v instanceof Number) {
+                e.putLong(en.getKey(), ((Number) v).longValue());
+            }
         }
         e.apply();
     }

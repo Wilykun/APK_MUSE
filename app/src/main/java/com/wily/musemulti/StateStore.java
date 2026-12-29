@@ -116,6 +116,27 @@ public final class StateStore {
         return new File(dir, "state_" + name + ".lock");
     }
 
+    /** v3.21: salinan cadangan keadaan terakhir yang berhasil
+     *  ditulis (state_<nama>.json.bak) — jaring pengaman data
+     *  saat install timpa / file utama rusak: baca jatuh ke
+     *  salinan ini, bukan ke map kosong yang terlihat seperti
+     *  semua profil/logout hilang (permintaan Wily 29 Des 2026:
+     *  "data awas hilang kalau ditimpa"). */
+    private File backupFile() {
+        return new File(dir, "state_" + name + ".json.bak");
+    }
+
+    /** Isi salinan cadangan bila ada dan sah, null bila tidak. */
+    private Map<String, Object> loadBackup() {
+        File bak = backupFile();
+        if (!bak.exists()) return null;
+        String text = readFile(bak);
+        if (text == null) return null;
+        Map<String, Object> map = decode(text);
+        if (map.isEmpty() && text.trim().length() > 2) return null;
+        return map;
+    }
+
     private File legacyXmlFile() {
         // shared_prefs/<nama>.xml relatif terhadap filesDir:
         // filesDir = <data>/files, shared_prefs = <data>/shared_prefs.
@@ -264,8 +285,20 @@ public final class StateStore {
         File f = stateFile();
         if (f.exists()) {
             String text = readFile(f);
-            if (text != null) return decode(text);
-            return new LinkedHashMap<String, Object>();
+            if (text != null) {
+                Map<String, Object> map = decode(text);
+                // v3.21: file utama rusak (decode kosong padahal
+                // isi tidak kosong) -> pakai salinan cadangan,
+                // JANGAN map kosong (terlihat seperti data hilang).
+                if (map.isEmpty() && text.trim().length() > 2) {
+                    Map<String, Object> bak = loadBackup();
+                    if (bak != null) return bak;
+                }
+                return map;
+            }
+            Map<String, Object> bak = loadBackup();
+            return bak != null ? bak
+                    : new LinkedHashMap<String, Object>();
         }
         // Migrasi sekali jalan: semai dari XML SharedPreferences
         // lama, dibaca LANGSUNG dari disk (bukan cache proses).
@@ -317,14 +350,22 @@ public final class StateStore {
                 // flag login) hanya karena satu bacaan gagal
                 // sesaat (kelas "logout sendiri"). Batalkan
                 // tulisan ini; tulisan berikutnya membaca ulang.
-                if (text == null && f.length() > 0) return false;
-                if (text != null && text.trim().length() > 2
-                        && decode(text).isEmpty()) {
-                    return false;
+                boolean corrupt = (text == null && f.length() > 0)
+                        || (text != null && text.trim().length() > 2
+                                && decode(text).isEmpty());
+                if (corrupt) {
+                    // v3.21: pulih dari salinan cadangan bila ada
+                    // (tulisan ini menyembuhkan file utama);
+                    // tanpa cadangan tetap batalkan — jangan
+                    // menimpa state dari map kosong.
+                    Map<String, Object> bak = loadBackup();
+                    if (bak == null) return false;
+                    current = bak;
+                } else {
+                    current = (text != null)
+                            ? decode(text)
+                            : new LinkedHashMap<String, Object>();
                 }
-                current = (text != null)
-                        ? decode(text)
-                        : new LinkedHashMap<String, Object>();
             } else {
                 // Belum ada JSON: mulai dari semai XML lama supaya
                 // tulisan pertama tidak menghapus data lama.
@@ -365,6 +406,24 @@ public final class StateStore {
                     direct.close();
                 }
                 tmp.delete();
+            }
+            // v3.21: segarkan salinan cadangan dari keadaan yang
+            // baru saja berhasil ditulis (best-effort; gagal di
+            // sini tidak menggagalkan tulisan utama).
+            try {
+                FileOutputStream bakOut =
+                        new FileOutputStream(backupFile());
+                try {
+                    bakOut.write(encode(current).getBytes("UTF-8"));
+                    bakOut.flush();
+                    try {
+                        bakOut.getFD().sync();
+                    } catch (Exception ignored) {
+                    }
+                } finally {
+                    bakOut.close();
+                }
+            } catch (Exception ignored) {
             }
             return true;
         } catch (Exception e) {

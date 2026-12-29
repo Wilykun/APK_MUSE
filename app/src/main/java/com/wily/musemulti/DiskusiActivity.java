@@ -1,12 +1,19 @@
 package com.wily.musemulti;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.ClipData;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Parcelable;
+import android.provider.MediaStore;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.text.InputFilter;
@@ -14,6 +21,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.RenderProcessGoneDetail;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -163,6 +171,22 @@ public class DiskusiActivity extends Activity {
     private Button[] tabButtons;
 
     private int profileCount = 1;
+
+    // v3.21: file chooser + izin media panel ruangan — dulu
+    // WebChromeClient panel HANYA progress bar, jadi menu "+"
+    // Kamera/Foto/Video/File muse.ai tidak terjadi apa-apa dan
+    // permintaan mic/kamera panggilan ditolak bawaan (simbol
+    // telepon hilang) di Ruangan Diskusi (laporan Wily
+    // 29 Des 2026). Sekarang sama seperti panel Browser.
+    private static final int REQ_FILE_CHOOSER = 1001;
+    private static final int REQ_MEDIA_PERMISSIONS = 2001;
+    private ValueCallback<Uri[]> fileChooserCallback;
+    private WebChromeClient.FileChooserParams pendingChooserParams;
+    private android.webkit.PermissionRequest pendingPermissionRequest;
+    private Uri cameraPhotoUri;
+    private java.io.File cameraPhotoFile;
+    private Uri cameraVideoUri;
+    private java.io.File cameraVideoFile;
 
     /** v3.7: generasi daftar profil saat panel ini dibuat (-1 =
      *  belum diisi). Berubah = id profil bergeser -> panel menutup
@@ -567,7 +591,11 @@ public class DiskusiActivity extends Activity {
         st.setJavaScriptEnabled(true);
         st.setDomStorageEnabled(true);
         st.setAllowFileAccess(false);
-        st.setAllowContentAccess(false);
+        // v3.21: Uri content:// picker/kamera harus bisa dibaca
+        // WebView untuk unggahan menu "+".
+        st.setAllowContentAccess(true);
+        st.setMediaPlaybackRequiresUserGesture(false);
+        st.setTextZoom(100);
         try {
             String defUa = WebSettings.getDefaultUserAgent(this);
             st.setUserAgentString(ProfileStats.chromeUserAgent(defUa));
@@ -620,8 +648,480 @@ public class DiskusiActivity extends Activity {
                 progressBar.setVisibility(
                         newProgress < 100 ? View.VISIBLE : View.GONE);
             }
+
+            /** v3.21: menu "+" Kamera/Foto/Video/File di panel
+             *  ruangan — sama seperti BrowserActivity. */
+            @Override
+            public boolean onShowFileChooser(WebView view,
+                    ValueCallback<Uri[]> callback,
+                    WebChromeClient.FileChooserParams params) {
+                if (fileChooserCallback != null) {
+                    fileChooserCallback.onReceiveValue(null);
+                }
+                fileChooserCallback = callback;
+                String[] accept = params == null
+                        ? new String[0] : params.getAcceptTypes();
+                boolean multiple = params != null
+                        && params.getMode()
+                        == WebChromeClient.FileChooserParams
+                                .MODE_OPEN_MULTIPLE;
+                boolean capture = params != null
+                        && params.isCaptureEnabled();
+                if (capture && !hasCameraPermission()) {
+                    pendingChooserParams = params;
+                    requestMediaPermissionsForAction();
+                    return true;
+                }
+                launchFileChooser(accept, multiple, capture);
+                return true;
+            }
+
+            /** v3.21: izin mic/kamera panggilan — hanya origin
+             *  muse.ai, sama seperti BrowserActivity. */
+            @Override
+            public void onPermissionRequest(
+                    android.webkit.PermissionRequest request) {
+                if (request == null) return;
+                try {
+                    String origin = String.valueOf(
+                            request.getOrigin());
+                    if (!OpenLinkActivity.isMuseAiUrl(origin)) {
+                        request.deny();
+                        return;
+                    }
+                } catch (Exception ignored) {
+                    try { request.deny(); } catch (Exception ignored2) {}
+                    return;
+                }
+                String[] resources = request.getResources();
+                if (resources == null || resources.length == 0) {
+                    try { request.deny(); } catch (Exception ignored) {}
+                    return;
+                }
+                boolean audioOk = hasRecordAudioPermission();
+                boolean videoOk = hasCameraPermission();
+                String[] grant = FileChooserHelper
+                        .grantedWebResources(resources, audioOk, videoOk);
+                if (!FileChooserHelper.needsAndroidPermission(
+                        resources, audioOk, videoOk)) {
+                    try {
+                        if (grant.length > 0) request.grant(grant);
+                        else request.deny();
+                    } catch (Exception ignored) {
+                    }
+                    return;
+                }
+                if (pendingPermissionRequest != null) {
+                    try {
+                        pendingPermissionRequest.deny();
+                    } catch (Exception ignored) {
+                    }
+                }
+                pendingPermissionRequest = request;
+                requestMediaPermissionsForAction();
+            }
         });
         return wv;
+    }
+
+    // ---------- File chooser + izin media panel (v3.21) ----------
+
+    private boolean hasCameraPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        return checkSelfPermission(Manifest.permission.CAMERA)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasRecordAudioPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        return checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean mediaPermAsked() {
+        return MainActivity.settingsPrefs(this)
+                .getBoolean(MainActivity.KEY_MEDIA_PERM_ASKED, false);
+    }
+
+    /** Minta izin media yang masih bisa diminta; false bila tidak
+     *  ada (sudah diberikan / ditolak permanen). */
+    private boolean requestMediaPermissions() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false;
+        java.util.ArrayList<String> missing =
+                new java.util.ArrayList<String>();
+        if (FileChooserHelper.shouldRequestAgain(mediaPermAsked(),
+                shouldShowRequestPermissionRationale(
+                        Manifest.permission.CAMERA),
+                hasCameraPermission())) {
+            missing.add(Manifest.permission.CAMERA);
+        }
+        if (FileChooserHelper.shouldRequestAgain(mediaPermAsked(),
+                shouldShowRequestPermissionRationale(
+                        Manifest.permission.RECORD_AUDIO),
+                hasRecordAudioPermission())) {
+            missing.add(Manifest.permission.RECORD_AUDIO);
+        }
+        if (missing.isEmpty()) return false;
+        MainActivity.settingsPrefs(this).edit()
+                .putBoolean(MainActivity.KEY_MEDIA_PERM_ASKED, true)
+                .apply();
+        try {
+            requestPermissions(missing.toArray(new String[0]),
+                    REQ_MEDIA_PERMISSIONS);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    /** Penjelasan dulu, baru izin sistem (model BrowserActivity);
+     *  pending dijawab sesudahnya, tidak pernah menggantung. */
+    private void requestMediaPermissionsForAction() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            resolvePendingMediaDenied();
+            return;
+        }
+        if (pendingPermissionRequest == null
+                && pendingChooserParams == null) return;
+        boolean needAudio = false;
+        boolean needCamera = pendingChooserParams != null;
+        if (pendingPermissionRequest != null) {
+            String[] res = pendingPermissionRequest.getResources();
+            if (res != null) {
+                for (int i = 0; i < res.length; i++) {
+                    if ("android.webkit.resource.AUDIO_CAPTURE"
+                            .equals(res[i])) needAudio = true;
+                    else if ("android.webkit.resource.VIDEO_CAPTURE"
+                            .equals(res[i])) needCamera = true;
+                }
+            }
+        }
+        boolean anyRequestable = (needAudio
+                && FileChooserHelper.shouldRequestAgain(mediaPermAsked(),
+                        shouldShowRequestPermissionRationale(
+                                Manifest.permission.RECORD_AUDIO),
+                        hasRecordAudioPermission()))
+                || (needCamera
+                && FileChooserHelper.shouldRequestAgain(mediaPermAsked(),
+                        shouldShowRequestPermissionRationale(
+                                Manifest.permission.CAMERA),
+                        hasCameraPermission()));
+        if (!anyRequestable) {
+            resolvePendingMediaDenied();
+            Toast.makeText(this,
+                    "Izin mikrofon/kamera dimatikan — aktifkan di "
+                            + "Pengaturan aplikasi.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        try {
+            AlertDialog dlg = DialogTheme.builder(this, isDarkTheme())
+                    .setTitle("Izin Mikrofon & Kamera")
+                    .setMessage("Muse Multi butuh izin Mikrofon untuk "
+                            + "panggilan & pesan suara, dan Kamera "
+                            + "untuk panggilan video & foto.")
+                    .setPositiveButton("Izinkan",
+                            new DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(
+                                        DialogInterface d, int which) {
+                                    if (!requestMediaPermissions()) {
+                                        resolvePendingMediaDenied();
+                                    }
+                                }
+                            })
+                    .setNegativeButton("Nanti",
+                            new DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(
+                                        DialogInterface d, int which) {
+                                    resolvePendingMediaDenied();
+                                }
+                            })
+                    .setOnCancelListener(
+                            new DialogInterface.OnCancelListener() {
+                                @Override
+                                public void onCancel(
+                                        DialogInterface d) {
+                                    resolvePendingMediaDenied();
+                                }
+                            })
+                    .create();
+            dlg.show();
+        } catch (Exception ignored) {
+            if (!requestMediaPermissions()) {
+                resolvePendingMediaDenied();
+            }
+        }
+    }
+
+    /** Jawab pending sekarang sebisanya (tanpa izin baru). */
+    private void resolvePendingMediaDenied() {
+        if (pendingPermissionRequest != null) {
+            android.webkit.PermissionRequest req =
+                    pendingPermissionRequest;
+            pendingPermissionRequest = null;
+            if (!isFinishing() && !isDestroyed()) {
+                String[] grant = FileChooserHelper
+                        .grantedWebResources(req.getResources(),
+                                hasRecordAudioPermission(),
+                                hasCameraPermission());
+                try {
+                    if (grant.length > 0) req.grant(grant);
+                    else req.deny();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        if (pendingChooserParams != null) {
+            WebChromeClient.FileChooserParams params =
+                    pendingChooserParams;
+            pendingChooserParams = null;
+            if (isFinishing() || isDestroyed()) {
+                if (fileChooserCallback != null) {
+                    fileChooserCallback.onReceiveValue(null);
+                    fileChooserCallback = null;
+                }
+            } else {
+                launchFileChooser(params.getAcceptTypes(),
+                        params.getMode()
+                                == WebChromeClient.FileChooserParams
+                                        .MODE_OPEN_MULTIPLE,
+                        params.isCaptureEnabled());
+                Toast.makeText(this,
+                        "Izin kamera belum diberikan — pilih dari "
+                                + "galeri/file.",
+                        Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    /** Chooser gabungan + kamera; capture murni langsung kamera.
+     *  Sama seperti BrowserActivity.launchFileChooser. */
+    private void launchFileChooser(String[] acceptTypes,
+            boolean multiple, boolean captureEnabled) {
+        String[] mimes = FileChooserHelper
+                .mimeTypesForAccept(acceptTypes);
+        Intent content = new Intent(Intent.ACTION_GET_CONTENT);
+        content.addCategory(Intent.CATEGORY_OPENABLE);
+        if (mimes.length == 1) {
+            content.setType(mimes[0]);
+        } else {
+            content.setType("*/*");
+            if (mimes.length > 1) {
+                content.putExtra(Intent.EXTRA_MIME_TYPES, mimes);
+            }
+        }
+        if (multiple) {
+            content.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        }
+        java.util.ArrayList<Intent> extra =
+                new java.util.ArrayList<Intent>();
+        cameraPhotoUri = null;
+        cameraPhotoFile = null;
+        cameraVideoUri = null;
+        cameraVideoFile = null;
+        if (hasCameraPermission()) {
+            if (FileChooserHelper.wantsImage(acceptTypes)) {
+                try {
+                    java.io.File photo = MuseFileProvider
+                            .newUploadFile(this, "foto", ".jpg");
+                    Uri uri = MuseFileProvider.uriForFile(this, photo);
+                    Intent cam = new Intent(
+                            MediaStore.ACTION_IMAGE_CAPTURE);
+                    cam.putExtra(MediaStore.EXTRA_OUTPUT, uri);
+                    cam.setClipData(ClipData.newUri(
+                            getContentResolver(), "Foto", uri));
+                    cam.addFlags(
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                                    | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    cameraPhotoUri = uri;
+                    cameraPhotoFile = photo;
+                    grantCameraUri(cam, uri);
+                    extra.add(cam);
+                } catch (Exception ignored) {
+                }
+            }
+            if (FileChooserHelper.wantsVideo(acceptTypes)) {
+                try {
+                    java.io.File video = MuseFileProvider
+                            .newUploadFile(this, "video", ".mp4");
+                    Uri uri = MuseFileProvider.uriForFile(this, video);
+                    Intent cam = new Intent(
+                            MediaStore.ACTION_VIDEO_CAPTURE);
+                    cam.putExtra(MediaStore.EXTRA_OUTPUT, uri);
+                    cam.setClipData(ClipData.newUri(
+                            getContentResolver(), "Video", uri));
+                    cam.addFlags(
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                                    | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    cameraVideoUri = uri;
+                    cameraVideoFile = video;
+                    grantCameraUri(cam, uri);
+                    extra.add(cam);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        int captureMode = FileChooserHelper.captureMode(
+                captureEnabled, acceptTypes);
+        if (captureMode != FileChooserHelper.CAPTURE_NONE
+                && hasCameraPermission() && !extra.isEmpty()) {
+            Intent direct = null;
+            for (Intent it : extra) {
+                boolean isVideo = MediaStore.ACTION_VIDEO_CAPTURE
+                        .equals(it.getAction());
+                if (captureMode == FileChooserHelper.CAPTURE_VIDEO
+                        && isVideo) direct = it;
+                if (captureMode == FileChooserHelper.CAPTURE_PHOTO
+                        && !isVideo) direct = it;
+            }
+            if (direct != null) {
+                try {
+                    startActivityForResult(direct, REQ_FILE_CHOOSER);
+                    return;
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        Intent chooser = new Intent(Intent.ACTION_CHOOSER);
+        chooser.putExtra(Intent.EXTRA_INTENT, content);
+        if (!extra.isEmpty()) {
+            chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS,
+                    extra.toArray(new Parcelable[0]));
+        }
+        chooser.putExtra(Intent.EXTRA_TITLE, "Pilih file");
+        try {
+            startActivityForResult(chooser, REQ_FILE_CHOOSER);
+        } catch (Exception e) {
+            try {
+                startActivityForResult(content, REQ_FILE_CHOOSER);
+            } catch (Exception e2) {
+                ValueCallback<Uri[]> cb = fileChooserCallback;
+                fileChooserCallback = null;
+                if (cb != null) cb.onReceiveValue(null);
+                Toast.makeText(this,
+                        "Tidak ada aplikasi untuk memilih file.",
+                        Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    private void grantCameraUri(Intent camIntent, Uri uri) {
+        try {
+            java.util.List<android.content.pm.ResolveInfo> apps =
+                    getPackageManager().queryIntentActivities(
+                            camIntent,
+                            PackageManager.MATCH_DEFAULT_ONLY);
+            for (android.content.pm.ResolveInfo ri : apps) {
+                if (ri.activityInfo != null
+                        && ri.activityInfo.packageName != null) {
+                    grantUriPermission(
+                            ri.activityInfo.packageName, uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode,
+            Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_FILE_CHOOSER) return;
+        ValueCallback<Uri[]> cb = fileChooserCallback;
+        fileChooserCallback = null;
+        if (cb == null) return;
+        Uri[] result = null;
+        if (resultCode == RESULT_OK) {
+            if (data != null) {
+                if (data.getClipData() != null) {
+                    int n = data.getClipData().getItemCount();
+                    java.util.ArrayList<Uri> list =
+                            new java.util.ArrayList<Uri>();
+                    for (int i = 0; i < n; i++) {
+                        Uri u = data.getClipData().getItemAt(i)
+                                .getUri();
+                        if (u != null) list.add(u);
+                    }
+                    if (!list.isEmpty()) {
+                        result = list.toArray(new Uri[0]);
+                    }
+                } else if (data.getData() != null) {
+                    result = new Uri[]{data.getData()};
+                }
+            }
+            if (result == null) {
+                if (cameraPhotoFile != null
+                        && cameraPhotoFile.exists()
+                        && cameraPhotoFile.length() > 0) {
+                    result = new Uri[]{cameraPhotoUri};
+                } else if (cameraVideoFile != null
+                        && cameraVideoFile.exists()
+                        && cameraVideoFile.length() > 0) {
+                    result = new Uri[]{cameraVideoUri};
+                }
+            }
+        }
+        try {
+            if (cameraPhotoFile != null
+                    && cameraPhotoFile.length() == 0) {
+                cameraPhotoFile.delete();
+            }
+            if (cameraVideoFile != null
+                    && cameraVideoFile.length() == 0) {
+                cameraVideoFile.delete();
+            }
+        } catch (Exception ignored) {
+        }
+        cameraPhotoUri = null;
+        cameraPhotoFile = null;
+        cameraVideoUri = null;
+        cameraVideoFile = null;
+        cb.onReceiveValue(result);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode,
+            String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions,
+                grantResults);
+        if (requestCode != REQ_MEDIA_PERMISSIONS) return;
+        if (pendingPermissionRequest != null) {
+            android.webkit.PermissionRequest req =
+                    pendingPermissionRequest;
+            pendingPermissionRequest = null;
+            if (!isFinishing() && !isDestroyed()) {
+                String[] grant = FileChooserHelper
+                        .grantedWebResources(req.getResources(),
+                                hasRecordAudioPermission(),
+                                hasCameraPermission());
+                try {
+                    if (grant.length > 0) req.grant(grant);
+                    else req.deny();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        if (pendingChooserParams != null) {
+            WebChromeClient.FileChooserParams params =
+                    pendingChooserParams;
+            pendingChooserParams = null;
+            if (isFinishing() || isDestroyed()) {
+                if (fileChooserCallback != null) {
+                    fileChooserCallback.onReceiveValue(null);
+                    fileChooserCallback = null;
+                }
+            } else {
+                launchFileChooser(params.getAcceptTypes(),
+                        params.getMode()
+                                == WebChromeClient.FileChooserParams
+                                        .MODE_OPEN_MULTIPLE,
+                        params.isCaptureEnabled());
+            }
+        }
     }
 
     /** Sorot tab instance ini + perbarui semua label tab. v3.8:

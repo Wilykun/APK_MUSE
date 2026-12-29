@@ -123,7 +123,12 @@ public final class ProfileStats {
     public static String chromeUserAgent(String defaultUa) {
         if (defaultUa == null) return DEFAULT_CHROME_UA;
         String ua = defaultUa.trim();
-        if (ua.isEmpty()) return defaultUa;
+        // v3.21: UA kosong TIDAK boleh diteruskan apa adanya —
+        // setUserAgentString("") membuat muse.ai menyajikan
+        // varian halaman tanpa UI panggilan/lampiran lengkap
+        // (simbol telepon + menu "+" hilang, laporan Wily
+        // 29 Des 2026). Pakai UA Chrome mobile eksplisit.
+        if (ua.isEmpty()) return DEFAULT_CHROME_UA;
         // "; wv" di dalam kurung, mis. "(Linux; Android 13; Pixel 7; wv)"
         // dan bentuk ringkas Android 17+ "(Linux; Android 10; K; wv)".
         ua = ua.replace("; wv", "");

@@ -2095,6 +2095,10 @@ public class BrowserActivity extends Activity {
         s.setAllowContentAccess(true);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
         s.setMediaPlaybackRequiresUserGesture(false);
+        // v3.21: zoom teks tetap 100 — skala font sistem yang besar
+        // tidak boleh mendorong ikon header muse.ai (telepon,
+        // hadiah) keluar layar / menu "+" kepotong.
+        s.setTextZoom(100);
         try {
             s.setRenderPriority(WebSettings.RenderPriority.HIGH);
         } catch (Exception ignored) {
@@ -2347,9 +2351,15 @@ public class BrowserActivity extends Activity {
                 boolean multiple = params != null
                         && params.getMode()
                         == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE;
-                if ((FileChooserHelper.wantsImage(accept)
-                        || FileChooserHelper.wantsVideo(accept))
-                        && !hasCameraPermission()) {
+                boolean capture = params != null
+                        && params.isCaptureEnabled();
+                // v3.21: izin kamera hanya menggerbangi input
+                // CAPTURE ("Kamera" di menu "+"). Foto/Video/File
+                // dari galeri tidak butuh izin kamera — dulu
+                // ketiganya ikut tertahan dialog izin sehingga
+                // menu "+" terasa tidak jalan (laporan Wily
+                // 29 Des 2026).
+                if (capture && !hasCameraPermission()) {
                     pendingChooserParams = params;
                     // v3.0: JANGAN langsung minta izin tanpa penjelasan
                     // (itulah yang kemungkinan ditolak Wily) — tampilkan
@@ -2358,7 +2368,7 @@ public class BrowserActivity extends Activity {
                     requestMediaPermissionsForAction();
                     return true; // callback pending — dijawab sesudah izin
                 }
-                launchFileChooser(accept, multiple);
+                launchFileChooser(accept, multiple, capture);
                 return true;
             }
 
@@ -2625,7 +2635,8 @@ public class BrowserActivity extends Activity {
                 String[] accept = params.getAcceptTypes();
                 boolean multiple = params.getMode()
                         == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE;
-                launchFileChooser(accept, multiple);
+                launchFileChooser(accept, multiple,
+                        params.isCaptureEnabled());
                 Toast.makeText(this,
                         "Izin kamera belum diberikan — pilih dari galeri/file.",
                         Toast.LENGTH_LONG).show();
@@ -2682,7 +2693,8 @@ public class BrowserActivity extends Activity {
      * File kamera dibuat dulu di cacheDir/muse-uploads dan dibagikan
      * lewat MuseFileProvider (content://) — file:// dilarang API 24+.
      */
-    private void launchFileChooser(String[] acceptTypes, boolean multiple) {
+    private void launchFileChooser(String[] acceptTypes, boolean multiple,
+            boolean captureEnabled) {
         String[] mimes = FileChooserHelper.mimeTypesForAccept(acceptTypes);
         Intent content = new Intent(Intent.ACTION_GET_CONTENT);
         content.addCategory(Intent.CATEGORY_OPENABLE);
@@ -2715,6 +2727,7 @@ public class BrowserActivity extends Activity {
                             | Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     cameraPhotoUri = uri;
                     cameraPhotoFile = photo;
+                    grantCameraUri(cam, uri);
                     extra.add(cam);
                 } catch (Exception ignored) {
                 }
@@ -2732,8 +2745,34 @@ public class BrowserActivity extends Activity {
                             | Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     cameraVideoUri = uri;
                     cameraVideoFile = video;
+                    grantCameraUri(cam, uri);
                     extra.add(cam);
                 } catch (Exception ignored) {
+                }
+            }
+        }
+        // v3.21: "Kamera" (input capture murni gambar/video)
+        // langsung membuka kamera seperti web resmi, bukan
+        // chooser gabungan. Gagal -> jatuh ke chooser di bawah.
+        int captureMode = FileChooserHelper.captureMode(
+                captureEnabled, acceptTypes);
+        if (captureMode != FileChooserHelper.CAPTURE_NONE
+                && hasCameraPermission() && !extra.isEmpty()) {
+            Intent direct = null;
+            for (Intent it : extra) {
+                boolean isVideo = MediaStore.ACTION_VIDEO_CAPTURE
+                        .equals(it.getAction());
+                if (captureMode == FileChooserHelper.CAPTURE_VIDEO
+                        && isVideo) direct = it;
+                if (captureMode == FileChooserHelper.CAPTURE_PHOTO
+                        && !isVideo) direct = it;
+            }
+            if (direct != null) {
+                try {
+                    startActivityForResult(direct, REQ_FILE_CHOOSER);
+                    return;
+                } catch (Exception ignored) {
+                    // jatuh ke chooser gabungan di bawah
                 }
             }
         }
@@ -2747,12 +2786,44 @@ public class BrowserActivity extends Activity {
         try {
             startActivityForResult(chooser, REQ_FILE_CHOOSER);
         } catch (Exception e) {
-            // Tidak ada aplikasi picker/kamera — jawab batal, jangan gantung.
-            ValueCallback<Uri[]> cb = fileChooserCallback;
-            fileChooserCallback = null;
-            if (cb != null) cb.onReceiveValue(null);
-            Toast.makeText(this, "Tidak ada aplikasi untuk memilih file.",
-                    Toast.LENGTH_LONG).show();
+            // Chooser sistem gagal (sebagian OEM) — coba picker
+            // langsung sebelum menyerah.
+            try {
+                startActivityForResult(content, REQ_FILE_CHOOSER);
+            } catch (Exception e2) {
+                // Tidak ada aplikasi picker/kamera — jawab batal,
+                // jangan gantung callback WebView.
+                ValueCallback<Uri[]> cb = fileChooserCallback;
+                fileChooserCallback = null;
+                if (cb != null) cb.onReceiveValue(null);
+                Toast.makeText(this,
+                        "Tidak ada aplikasi untuk memilih file.",
+                        Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    /** Beri izin baca/tulis Uri kamera ke semua aplikasi kamera
+     *  yang bisa menangani intent ini — flag grant pada intent
+     *  di dalam EXTRA_INITIAL_INTENTS chooser tidak selalu
+     *  diteruskan OEM ke aplikasi kamera terpilih, sehingga
+     *  kamera gagal menulis foto (hasil kosong). */
+    private void grantCameraUri(Intent camIntent, Uri uri) {
+        try {
+            java.util.List<android.content.pm.ResolveInfo> apps =
+                    getPackageManager().queryIntentActivities(
+                            camIntent,
+                            PackageManager.MATCH_DEFAULT_ONLY);
+            for (android.content.pm.ResolveInfo ri : apps) {
+                if (ri.activityInfo != null
+                        && ri.activityInfo.packageName != null) {
+                    grantUriPermission(
+                            ri.activityInfo.packageName, uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                }
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -2863,7 +2934,8 @@ public class BrowserActivity extends Activity {
                 String[] accept = params.getAcceptTypes();
                 boolean multiple = params.getMode()
                         == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE;
-                launchFileChooser(accept, multiple);
+                launchFileChooser(accept, multiple,
+                        params.isCaptureEnabled());
                 if (!hasCameraPermission()
                         && (FileChooserHelper.wantsImage(accept)
                         || FileChooserHelper.wantsVideo(accept))) {

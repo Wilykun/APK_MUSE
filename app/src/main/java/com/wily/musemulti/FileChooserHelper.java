@@ -31,25 +31,79 @@ public final class FileChooserHelper {
      * Ubah accept types FileChooserParams jadi daftar MIME untuk
      * ACTION_GET_CONTENT: buang null/kosong/duplikat (case-insensitive).
      * [] bila tidak ada (pemanggil memakai "*\/*" — semua file boleh).
+     *
+     * v3.21 (laporan Wily 29 Des 2026: menu "+" Kamera/Foto/Video/
+     * File tidak muncul/tidak jalan di APK): accept halaman TIDAK
+     * selalu MIME — bisa ekstensi (".jpg,.png,.pdf"), bisa satu
+     * string koma ("image/*,video/*"), bisa "image/*" dsb. Dulu
+     * ".jpg" diteruskan apa adanya sebagai tipe intent ->
+     * ACTION_GET_CONTENT bertipe ".jpg" tidak punya aplikasi
+     * tujuan, chooser kosong/gagal, dan wantsImage(".jpg") false
+     * sehingga intent kamera tidak pernah ditawarkan. Sekarang:
+     * pecah koma, ekstensi dikenal dipetakan ke MIME-nya
+     * (mimeForName), ekstensi asing dibuang (bukan ditebak), dan
+     * hanya bentuk "tipe/subtipe" yang lolos sebagai MIME.
      */
     public static String[] mimeTypesForAccept(String[] acceptTypes) {
         List<String> out = new ArrayList<String>();
         if (acceptTypes == null) return new String[0];
         for (int i = 0; i < acceptTypes.length; i++) {
-            String a = acceptTypes[i];
-            if (a == null) continue;
-            a = a.trim().toLowerCase();
-            if (a.isEmpty()) continue;
-            boolean dup = false;
-            for (int j = 0; j < out.size(); j++) {
-                if (out.get(j).equals(a)) {
-                    dup = true;
-                    break;
+            String raw = acceptTypes[i];
+            if (raw == null) continue;
+            String[] parts = raw.split(",");
+            for (int k = 0; k < parts.length; k++) {
+                String a = parts[k].trim().toLowerCase();
+                if (a.isEmpty()) continue;
+                if (a.startsWith(".")) {
+                    // Ekstensi: petakan ke MIME bila dikenal.
+                    String mime = mimeForName("file" + a);
+                    if ("application/octet-stream".equals(mime)) {
+                        continue; // ekstensi asing — jangan ditebak
+                    }
+                    a = mime;
+                } else if (a.indexOf('/') < 0) {
+                    continue; // bukan MIME, bukan ekstensi — buang
                 }
+                boolean dup = false;
+                for (int j = 0; j < out.size(); j++) {
+                    if (out.get(j).equals(a)) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) out.add(a);
             }
-            if (!dup) out.add(a);
         }
         return out.toArray(new String[0]);
+    }
+
+    // ---------- Keputusan capture menu "+" (v3.21) ----------
+
+    /** Chooser gabungan biasa (galeri/file + kamera sebagai pilihan). */
+    public static final int CAPTURE_NONE = 0;
+    /** Langsung kamera foto (input capture + hanya gambar). */
+    public static final int CAPTURE_PHOTO = 1;
+    /** Langsung kamera video (input capture + hanya video). */
+    public static final int CAPTURE_VIDEO = 2;
+
+    /**
+     * Menu "+" muse.ai: "Kamera" memakai input capture, "Foto"/
+     * "Video"/"File" input biasa. Bila halaman meminta capture
+     * dan accept-nya murni gambar -> langsung kamera foto; murni
+     * video -> langsung kamera video; campuran/tidak jelas ->
+     * chooser gabungan (kamera tetap ditawarkan di dalamnya).
+     * captureEnabled dari FileChooserParams.isCaptureEnabled().
+     */
+    public static int captureMode(boolean captureEnabled,
+            String[] acceptTypes) {
+        if (!captureEnabled) return CAPTURE_NONE;
+        boolean img = wantsImage(acceptTypes);
+        boolean vid = wantsVideo(acceptTypes);
+        // accept kosong = semua boleh (wantsImage/Video true dua-
+        // duanya) — tidak jelas foto atau video, chooser gabungan.
+        if (img && !vid) return CAPTURE_PHOTO;
+        if (vid && !img) return CAPTURE_VIDEO;
+        return CAPTURE_NONE;
     }
 
     /** True bila accept types mengizinkan gambar (kosong = semua boleh). */
